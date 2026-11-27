@@ -184,6 +184,9 @@ public class TransferService {
             throw new IllegalStateException("Transfer not ready: " + transferId + " is " + transfer.getState());
         }
 
+        // Transition to TRANSFERRING immedietely
+        transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING);
+
         try {
             MultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
             parts.add("file", file.getResource());
@@ -280,6 +283,9 @@ public class TransferService {
         if (!transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING)) {
             throw new IllegalStateException("Transfer not ready: " + transferId + " is " + transfer.getState());
         }
+
+        // Transition to TRANSFERRING immedietly
+        transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING);
 
         try {
             if (file.getSize() != transfer.getFileSize()) {
