@@ -2,13 +2,13 @@ package com.mikeandike.handoff.service;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.net.http.HttpClient;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -19,16 +19,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
 import org.springframework.util.unit.DataSize;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
@@ -68,6 +69,8 @@ public class TransferService {
     // An accepted transfer whose file never gets sent is failed after this long
     private static final Duration ACCEPTED_TIMEOUT = Duration.ofMinutes(10);
 
+    private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
+
     private final MultiDeviceDiscovery discovery;
     private final DeviceStore deviceStore;
     private final Path downloadDir;
@@ -81,7 +84,11 @@ public class TransferService {
     // Runs outgoing offers in the background so /start can return right away
     private final ExecutorService offerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+    // Takes TranferId, returns Transfer
     private final Map<String, Transfer> transfers = new ConcurrentHashMap<>();
+
+    // Stores a TransferID, filePath in order to keep track of what transfers "own" what filename when receiving
+    private final Map<String, String> claimedFiles = new ConcurrentHashMap<>();
 
     public TransferService(MultiDeviceDiscovery discovery,
                            DeviceStore deviceStore,
@@ -155,8 +162,8 @@ public class TransferService {
             }
             switch (decision.state()) {
                 case ACCEPTED -> transfer.transition(TransferState.PENDING, TransferState.ACCEPTED);
-                case EXPIRED -> transfer.finish(TransferState.EXPIRED, transfer.getPeerAlias() + " didn't respond in time");
-                default -> transfer.finish(TransferState.DECLINED, decision.reason());
+                case EXPIRED -> transfer.finishError(TransferState.EXPIRED, transfer.getPeerAlias() + " didn't respond in time");
+                default -> transfer.finishError(TransferState.DECLINED, decision.reason());
             }
         } catch (Exception e) {
             log.warn("Offer {} to {} failed", transfer.getTransferId(), transfer.getPeerAlias(), e);
@@ -181,13 +188,39 @@ public class TransferService {
 
         // Atomic, so two /send calls for the same transfer can't both start
         if (!transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING)) {
-            throw new IllegalStateException("Transfer not ready: " + transferId + " is " + transfer.getState());
+            throw new IllegalStateException("Transfer not ready to send: " + transferId + " is " + transfer.getState());
         }
 
-        // Transition to TRANSFERRING immedietely
-        transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING);
-
+        // Break file into bytes and send it in pieces
         try {
+            int chunkSize = 1024 * 1024; // 1 MB chunks
+            byte[] buffer = new byte[chunkSize]; // Buffer of 1 MB
+
+            try (InputStream inputStream = file.getInputStream()){
+                int bytesRead;
+                long offset = 0;
+
+                while ((bytesRead = inputStream.read(buffer)) != -1) {
+                    byte[] chunk = (bytesRead == chunkSize) ? buffer : Arrays.copyOf(buffer, bytesRead);
+
+                    long rangeEnd = offset + bytesRead - 1;
+                    String contentRange = String.format("bytes %d-%d/%d", offset, rangeEnd, file.getSize());
+
+                     uploadClient.post()
+                        .uri(peerUrl(peer, "/api/peer/transfer/" + transferId + "/upload"))
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .header(HttpHeaders.CONTENT_RANGE, contentRange)
+                        .header("X-File-Name", safeName(file.getOriginalFilename()))
+                        .body(chunk)
+                        .retrieve()
+                        .toBodilessEntity();
+
+                    offset += bytesRead;
+                    transfer.addBytes(bytesRead);
+                }
+            }
+
+            /*
             MultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
             parts.add("file", file.getResource());
 
@@ -199,7 +232,9 @@ public class TransferService {
                 .toBodilessEntity();
 
             transfer.addBytes(file.getSize());
+            */
             transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
+            transfer.setCompletedAt();
         } catch (RestClientException e) {
             String reason = describePeerFailure(transfer, e);
             transfer.fail(reason);
@@ -255,14 +290,14 @@ public class TransferService {
         }
 
         if (answer == null) {
-            transfer.finish(TransferState.EXPIRED, "No response within " + DECISION_TIMEOUT.toSeconds() + " seconds");
+            transfer.finishError(TransferState.EXPIRED, "No response within " + DECISION_TIMEOUT.toSeconds() + " seconds");
             return new TransferDecision(TransferState.EXPIRED, null);
         }
         if (answer) {
             transfer.transition(TransferState.PENDING, TransferState.ACCEPTED);
             return new TransferDecision(TransferState.ACCEPTED, null);
         }
-        transfer.finish(TransferState.DECLINED, null);
+        transfer.finishError(TransferState.DECLINED, null);
         return new TransferDecision(TransferState.DECLINED, null);
     }
 
@@ -277,32 +312,50 @@ public class TransferService {
         }
     }
 
-    public void receiveFile(String transferId, MultipartFile file) {
+    public void receiveFile(String transferId, String contentRange, String fileName, byte[] chunkData) {
         Transfer transfer = requireTransfer(transferId);
         if (transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is outgoing, not incoming");
-        if (!transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING)) {
-            throw new IllegalStateException("Transfer not ready: " + transferId + " is " + transfer.getState());
+        if (transfer.getState() != TransferState.ACCEPTED && transfer.getState() != TransferState.TRANSFERRING) {
+            throw new IllegalStateException("Transfer not ready to Receive: " + transferId + " is " + transfer.getState() + " Error: " + transfer.getError());
         }
 
         // Transition to TRANSFERRING immedietly
         transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING);
 
         try {
-            if (file.getSize() != transfer.getFileSize()) {
-                transfer.fail("Received " + file.getSize() + " bytes but expected " + transfer.getFileSize());
-                throw new BadRequestException("File is " + file.getSize() + " bytes but the offer said "
-                    + transfer.getFileSize() + " bytes");
+            // Piece together byte buffer
+
+            // Make sure the contentRange passed in matches our pattern
+            Matcher matcher = CONTENT_RANGE_PATTERN.matcher(contentRange);
+            if (!matcher.matches()){
+                throw new RuntimeException("Invalid Content-Range header");
             }
-            saveToDownloads(file, safeName(transfer.getFileName()));
-            transfer.addBytes(file.getSize());
-            transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
+
+            long rangeStart = Long.parseLong(matcher.group(1));
+            long rangeEnd = Long.parseLong(matcher.group(2));
+            long totalSize = Long.parseLong(matcher.group(3));
+
+            String safeFileName = safeName(fileName);
+
+            String savedAs = saveToDownloads(chunkData, safeFileName, rangeStart, rangeEnd, totalSize, transferId);
+
+            transfer.addBytes((rangeEnd + 1) - rangeStart);
+            // Check if it was the final byte range
+            boolean isComplete = (rangeEnd + 1) == totalSize;
+            if (isComplete){
+                claimedFiles.remove(transferId);
+                transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
+                // Set the completed time to Instant.now()
+                transfer.setCompletedAt();
+                transfer.setSavedAs(savedAs);
+            }
         } catch (BadRequestException e) {
             throw e;
         } catch (Exception e) {
             transfer.fail("Couldn't save the file on this device");
             throw new RuntimeException("Failed to write incoming file for transfer " + transferId, e);
         } finally {
-            if (transfer.getState() == TransferState.TRANSFERRING) {
+            if (transfer.getState() != TransferState.TRANSFERRING && transfer.getState() != TransferState.ACCEPTED) {
                 transfer.fail("Unexpected error while saving the file");
             }
         }
@@ -365,7 +418,7 @@ public class TransferService {
     private TransferView toView(Transfer t) {
         return new TransferView(t.getTransferId(), t.getPeerDeviceId(), t.getPeerAlias(), t.getPeerNumber(),
             t.getFileName(), t.getFileSize(), t.getState().name(), t.getBytesTransferred(),
-            t.isOutgoing(), t.getError(), t.getCreatedAt());
+            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getCompletedAt(), t.getSavedAs());
     }
 
     /** Turns an exception from calling a peer into a message the UI can show. */
@@ -395,7 +448,7 @@ public class TransferService {
      * Saves the file without overwriting anything: report.zip, then report (1).zip, report (2).zip, ...
      * The name is reserved with createFile, which fails atomically if the file already exists.
      */
-    private Path saveToDownloads(MultipartFile file, String name) throws IOException {
+    private String saveToDownloads(byte[] chunkData, String name, long rangeStart, long rangeEnd, long totalSize, String transferId) throws IOException {
         Files.createDirectories(downloadDir);
 
         int dot = name.lastIndexOf('.');
@@ -403,18 +456,38 @@ public class TransferService {
         String ext = dot > 0 ? name.substring(dot) : "";
 
         for (int i = 0; i < 10_000; i++) {
-            Path target = downloadDir.resolve(i == 0 ? name : stem + " (" + i + ")" + ext);
-            try {
-                Files.createFile(target);
-            } catch (FileAlreadyExistsException taken) {
-                continue;
+            String fileName;
+            if (i == 0) {
+                fileName = name;
+            } else {
+                fileName = stem + " (" + i + ")" + ext;
             }
-            try (InputStream in = file.getInputStream()) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-                return target;
-            } catch (IOException e) {
-                Files.deleteIfExists(target);
-                throw e;
+            String target = downloadDir.resolve(fileName).toString();
+            // 'Claim' the filePath
+            // Does file exist
+            // Yes: Append (i)
+            // No: Create file (Claim target)
+
+            // Checks if file exists, and if we are in the claimedFiles entry
+            // If not, this is not our file, move on to a different name
+            // else: "Claim" our file
+            if (Files.exists(Path.of(target)) && !claimedFiles.containsKey(transferId)){
+                continue;
+            } 
+            else if (!claimedFiles.containsKey(transferId)) {
+                claimedFiles.put(transferId, target);
+            } else {
+                target = claimedFiles.get(transferId);
+            }
+            try (RandomAccessFile raf = new RandomAccessFile(target, "rw")) {
+                // Write to file in bytes
+                raf.seek(rangeStart);
+                raf.write(chunkData);
+                return fileName;
+            }
+            catch (IOException e) {
+                Files.deleteIfExists(Path.of(target));
+                throw new IOException("Error writing to RAF: " + e);
             }
         }
         throw new IOException("Too many files named " + name + " in " + downloadDir);

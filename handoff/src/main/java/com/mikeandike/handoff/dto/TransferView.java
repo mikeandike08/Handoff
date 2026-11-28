@@ -13,5 +13,7 @@ public record TransferView(
     long bytesTransferred,
     boolean outgoing,
     @Schema(description = "Why the transfer failed, declined or expired. null otherwise", example = "Soggy Waffle went offline") String error,
-    String createdAt
+    String createdAt,
+    String completedAt,
+    String savedAs
 ){}
