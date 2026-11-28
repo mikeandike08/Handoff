@@ -14,6 +14,6 @@ public record TransferView(
     boolean outgoing,
     @Schema(description = "Why the transfer failed, declined or expired. null otherwise", example = "Soggy Waffle went offline") String error,
     String createdAt,
-    String completedAt,
-    String savedAs
+    @Schema(description="The time the transfer was completed, doesn't necessarily mean it was successful.", nullable=true) String completedAt,
+    @Schema(description="The name the file was saved as", example="text(1).txt", nullable=true) String savedAs
 ){}
