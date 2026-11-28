@@ -350,7 +350,7 @@ public class TransferService {
 
             String safeFileName = safeName(fileName);
 
-            String savedAs = saveToDownloads(chunkData, safeFileName, rangeStart, rangeEnd, totalSize, transferId);
+            String savedAs = saveToDownloads(chunkData, safeFileName, rangeStart, transferId);
 
             transfer.addBytes((rangeEnd + 1) - rangeStart);
             // Check if it was the final byte range
@@ -366,6 +366,7 @@ public class TransferService {
             throw e;
         } catch (Exception e) {
             transfer.fail("Couldn't save the file on this device");
+            cleanupFile(transfer);
             throw new RuntimeException("Failed to write incoming file for transfer " + transferId, e);
         } finally {
             if (transfer.getState() != TransferState.TRANSFERRING && transfer.getState() != TransferState.ACCEPTED) {
@@ -435,9 +436,19 @@ public class TransferService {
     private void cleanupFile(Transfer t) {
         try {
             // Get the path from our known transfers
-            Path filePath = Path.of(claimedFiles.get(t.getTransferId()));
+            String claimedPath = claimedFiles.get(t.getTransferId());
+            if (claimedPath == null){
+                // this transfer is not in progress, ignore it
+                return;
+            }
+            Path filePath = Path.of(claimedPath);
             Files.deleteIfExists(filePath);
+
+            // Remove from claimedFiles
+            claimedFiles.remove(t.getTransferId());
         } catch (IOException e) {
+            log.warn("Error deleting partial file for transfer: " + t.getTransferId() + " Error: " + e);
+        } catch (Exception e){
             log.warn("Error deleting partial file for transfer: " + t.getTransferId() + " Error: " + e);
         }
     }
@@ -487,8 +498,14 @@ public class TransferService {
      * Saves the file without overwriting anything: report.zip, then report (1).zip, report (2).zip, ...
      * The name is reserved with createFile, which fails atomically if the file already exists.
      */
-    private String saveToDownloads(byte[] chunkData, String name, long rangeStart, long rangeEnd, long totalSize, String transferId) throws IOException {
+    private String saveToDownloads(byte[] chunkData, String name, long rangeStart, String transferId) throws IOException {
         Files.createDirectories(downloadDir);
+
+        String claimedPath = claimedFiles.get(transferId);
+        if (claimedPath != null) {
+            writeToFile(rangeStart, chunkData, claimedPath, transferId);
+            return Path.of(claimedPath).getFileName().toString();
+        }
 
         int dot = name.lastIndexOf('.');
         String stem = dot > 0 ? name.substring(0, dot) : name;
@@ -502,32 +519,13 @@ public class TransferService {
                 fileName = stem + " (" + i + ")" + ext;
             }
             String target = downloadDir.resolve(fileName).toString();
-            // 'Claim' the filePath
-            // Does file exist
-            // Yes: Append (i)
-            // No: Create file (Claim target)
 
-            // Checks if file exists, and if we are in the claimedFiles entry
-            // If not, this is not our file, move on to a different name
-            // else: "Claim" our file
-            if (Files.exists(Path.of(target)) && !claimedFiles.containsKey(transferId)){
-                continue;
+            if (Files.exists(Path.of(target))){
+                continue; // Someone else's file, try again
             } 
-            else if (!claimedFiles.containsKey(transferId)) {
-                claimedFiles.put(transferId, target);
-            } else {
-                target = claimedFiles.get(transferId);
-            }
-            try (RandomAccessFile raf = new RandomAccessFile(target, "rw")) {
-                // Write to file in bytes
-                raf.seek(rangeStart);
-                raf.write(chunkData);
-                return fileName;
-            }
-            catch (IOException e) {
-                Files.deleteIfExists(Path.of(target));
-                throw new IOException("Error writing to RAF: " + e);
-            }
+            claimedFiles.put(transferId, target);
+            writeToFile(rangeStart, chunkData, target, transferId);
+            return fileName;
         }
         throw new IOException("Too many files named " + name + " in " + downloadDir);
     }
@@ -548,6 +546,19 @@ public class TransferService {
 
         if (base.isEmpty() || base.equals(".") || base.equals("..")) return "untitled";
         return base;
+    }
+
+    private void writeToFile(long rangeStart, byte[] chunkData, String target, String transferId) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(target, "rw")) {
+            // Write to file in bytes
+            raf.seek(rangeStart);
+            raf.write(chunkData);
+        }
+        catch (IOException e) {
+            Files.deleteIfExists(Path.of(target));
+            claimedFiles.remove(transferId);
+            throw new IOException("Error writing to RAF: " + e);
+        }
     }
 
     private String peerUrl(PeerInfo peer, String path) {
