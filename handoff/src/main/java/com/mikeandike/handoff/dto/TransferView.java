@@ -1,5 +1,7 @@
 package com.mikeandike.handoff.dto;
 
+import java.time.Instant;
+
 import io.swagger.v3.oas.annotations.media.Schema;
 
 public record TransferView(
@@ -14,6 +16,7 @@ public record TransferView(
     boolean outgoing,
     @Schema(description = "Why the transfer failed, declined or expired. null otherwise", example = "Soggy Waffle went offline") String error,
     String createdAt,
+    Instant updatedAt,
     @Schema(description="The time the transfer was completed, doesn't necessarily mean it was successful.", nullable=true) String completedAt,
     @Schema(description="The name the file was saved as", example="text(1).txt", nullable=true) String savedAs
 ){}

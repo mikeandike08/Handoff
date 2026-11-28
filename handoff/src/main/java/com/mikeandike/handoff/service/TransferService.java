@@ -68,6 +68,9 @@ public class TransferService {
     private static final Duration FINISHED_RETENTION = Duration.ofMinutes(5);
     // An accepted transfer whose file never gets sent is failed after this long
     private static final Duration ACCEPTED_TIMEOUT = Duration.ofMinutes(10);
+    // An active transfer whose file never gets sent fails after this long
+    // The amount of time we let bytes not increase before assuming its stuck
+    private static final Duration TRANSFER_PROGRESS_TIMEOUT = Duration.ofMinutes(1); 
 
     private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
 
@@ -112,6 +115,16 @@ public class TransferService {
 
     @PreDestroy
     void shutdown() {
+        // Cleanup partial files
+
+        // Find transfers that are not outgoing
+        List<TransferView> incomingTransfers = getIncomingTransfers();
+
+        for (TransferView t : incomingTransfers) {
+            Transfer transfer = requireTransfer(t.transferId());
+            cleanupFile(transfer);
+        }
+
         offerExecutor.shutdownNow();
     }
 
@@ -372,6 +385,15 @@ public class TransferService {
             .toList();
     }
 
+    /** Gets any incoming transfers regardless of state */
+    public List<TransferView> getIncomingTransfers(){
+        return transfers.values().stream()
+            .filter(t -> !t.isOutgoing())
+            .sorted(Comparator.comparing(Transfer::getCreatedAt))
+            .map(this::toView)
+            .toList();
+    }
+
     /** Every transfer this device still knows about, newest first. */
     public List<TransferView> getAllTransfers() {
         return transfers.values().stream()
@@ -395,6 +417,13 @@ public class TransferService {
             if (t.getState() == TransferState.ACCEPTED && t.getUpdatedAt().isBefore(now.minus(ACCEPTED_TIMEOUT))) {
                 t.fail(t.isOutgoing() ? "The file was never sent" : t.getPeerAlias() + " never sent the file");
             }
+            if (t.getState() == TransferState.TRANSFERRING) {
+                // If the timestamp is past 60 seconds with no bytes transferred, its stuck
+                if (now.isAfter(t.getUpdatedAt().plus(TRANSFER_PROGRESS_TIMEOUT))) {
+                    t.fail("The sender stopped sending bytes");
+                    cleanupFile(t);
+                }   
+            }
         });
 
         transfers.values().removeIf(t ->
@@ -402,6 +431,16 @@ public class TransferService {
     }
 
     // --- Helpers ---
+
+    private void cleanupFile(Transfer t) {
+        try {
+            // Get the path from our known transfers
+            Path filePath = Path.of(claimedFiles.get(t.getTransferId()));
+            Files.deleteIfExists(filePath);
+        } catch (IOException e) {
+            log.warn("Error deleting partial file for transfer: " + t.getTransferId() + " Error: " + e);
+        }
+    }
 
     private Transfer requireTransfer(String transferId) {
         Transfer t = transfers.get(transferId);
@@ -418,7 +457,7 @@ public class TransferService {
     private TransferView toView(Transfer t) {
         return new TransferView(t.getTransferId(), t.getPeerDeviceId(), t.getPeerAlias(), t.getPeerNumber(),
             t.getFileName(), t.getFileSize(), t.getState().name(), t.getBytesTransferred(),
-            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getCompletedAt(), t.getSavedAs());
+            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs());
     }
 
     /** Turns an exception from calling a peer into a message the UI can show. */
@@ -433,13 +472,13 @@ public class TransferService {
                 // Not our error format, fall back to the status code
             }
             if (re.getStatusCode().is4xxClientError()) {
-                return alias + " rejected the transfer: "
+                return "Device: " + alias + " rejected the transfer: "
                     + (peerMessage != null ? peerMessage : "HTTP " + re.getStatusCode().value());
             }
-            return alias + " ran into an error receiving the file";
+            return "Device: " + alias + " ran into an error receiving the file";
         }
         if (e instanceof ResourceAccessException) {
-            return alias + " went offline";
+            return "Device: " + alias + " went offline";
         }
         return "Couldn't reach " + alias;
     }

@@ -118,6 +118,7 @@ curl -s -o "$SEND_OUT" -w '%{http_code}' -X POST "$A/api/transfer/$TID/send" -F 
 SEND_PID=$!
 START=$(python3 -c 'import time;print(time.time())')
 KILLED=""
+SEEN_ERR_A=""; SEEN_ERR_B=""
 
 printf '%-8s  %-12s %14s %6s   %-12s %14s %6s\n' time A-state A-bytes A-% B-state B-bytes B-%
 : > "$SAMPLES"
@@ -130,6 +131,11 @@ while true; do
   printf '%-8s  %-12s %14s %6s   %-12s %14s %6s\n' "${t}s" "${st_a:--}" "${by_a:--}" "$(pct "$by_a")" \
     "${st_b:--}" "${by_b:--}" "$(pct "$by_b")"
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$st_a" "$by_a" "$st_b" "$by_b" >> "$SAMPLES"
+
+  # Print each side's error the moment it first shows up (or changes)
+  er_a=$(echo "$sa" | json error); er_b=$(echo "$sb" | json error)
+  [[ -n "$er_a" && "$er_a" != "$SEEN_ERR_A" ]] && echo ">>> A (sender) error at ${t}s: $er_a" && SEEN_ERR_A=$er_a
+  [[ -n "$er_b" && "$er_b" != "$SEEN_ERR_B" ]] && echo ">>> B (receiver) error at ${t}s: $er_b" && SEEN_ERR_B=$er_b
 
   if [[ -n "$KILL_AFTER" && -z "$KILLED" ]] && python3 -c "import sys;sys.exit(0 if $t>=$KILL_AFTER else 1)"; then
     pid=$(lsof -tiTCP:"$RECEIVER_PORT" -sTCP:LISTEN)
@@ -147,6 +153,10 @@ SEND_CODE=$(cat "$WORK/send.code" 2>/dev/null)
 # ---- checks --------------------------------------------------------------------
 echo
 echo "Checks (/send returned ${SEND_CODE:-?}):"
+if [[ -n "$SEND_CODE" && "$SEND_CODE" != 2* ]]; then
+  send_msg=$(json message < "$SEND_OUT" 2>/dev/null)
+  echo "  /send error body: ${send_msg:-$(head -c 500 "$SEND_OUT" 2>/dev/null)}"
+fi
 
 python3 - "$SAMPLES" "$FILE_SIZE" "${KILLED:-}" > "$WORK/checks.out" <<'PY'
 import sys
@@ -222,6 +232,17 @@ else
   leftovers=$(ls -a "$RECEIVER_DL" 2>/dev/null | grep -F "${FILE_NAME%.bin}" | grep -vx "$FILE_NAME")
   [[ -n "$leftovers" ]] && warn "files from this run left in $RECEIVER_DL (check they're clearly partial): $leftovers"
   echo "  (restart the receiver before the next run)"
+fi
+
+echo
+echo "Transfer errors (final status):"
+err_a=$(echo "$FINAL_A" | json error)
+echo "  A (sender):   ${err_a:-none}"
+if [[ -z "$KILLED" ]]; then
+  err_b=$(echo "$FINAL_B" | json error)
+  echo "  B (receiver): ${err_b:-none}"
+else
+  echo "  B (receiver): (killed, not checked)"
 fi
 
 echo

@@ -73,7 +73,13 @@ public class Transfer {
         savedAs = savedName;
     }
 
-    public void addBytes(long n) { this.bytesTransferred += n; }
+    public void addBytes(long n) 
+    { 
+        this.bytesTransferred += n; 
+        if (n > 0) {
+            this.updatedAt = Instant.now();
+        }
+    }
 
     public synchronized TransferState getState() { return state; }
     public synchronized String getError() { return error; }
