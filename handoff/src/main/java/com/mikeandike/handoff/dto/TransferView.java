@@ -12,11 +12,11 @@ public record TransferView(
     String fileName,
     long fileSize,
     @Schema(allowableValues = {"PENDING", "ACCEPTED", "TRANSFERRING", "COMPLETE", "DECLINED", "EXPIRED", "FAILED"}) String state,
-    long bytesTransferred,
+    @Schema(description="The amount of bytes that have been transferred from/to a device. Updates every 1MB chunk") long bytesTransferred,
     boolean outgoing,
     @Schema(description = "Why the transfer failed, declined or expired. null otherwise", example = "Soggy Waffle went offline") String error,
     String createdAt,
     Instant updatedAt,
     @Schema(description="The time the transfer was completed, doesn't necessarily mean it was successful.", nullable=true) String completedAt,
-    @Schema(description="The name the file was saved as", example="text(1).txt", nullable=true) String savedAs
+    @Schema(description="The name the file was saved as", example="text (1).txt", nullable=true) String savedAs
 ){}

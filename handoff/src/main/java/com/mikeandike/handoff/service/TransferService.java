@@ -140,6 +140,7 @@ public class TransferService {
         if (isBlank(req.fileName())) throw new BadRequestException("fileName is required");
         if (req.fileSize() == null) throw new BadRequestException("fileSize is required");
         if (req.fileSize() < 0) throw new BadRequestException("fileSize can't be negative");
+        if (req.fileSize() == 0) throw new BadRequestException("fileSize cannot be 0");
         if (req.fileSize() > maxFileSize) {
             throw new PayloadTooLargeException(req.fileName() + " is " + humanSize(req.fileSize())
                 + ", which is over the " + humanSize(maxFileSize) + " limit");
@@ -483,13 +484,13 @@ public class TransferService {
                 // Not our error format, fall back to the status code
             }
             if (re.getStatusCode().is4xxClientError()) {
-                return "Device: " + alias + " rejected the transfer: "
+                return alias + " rejected the transfer: "
                     + (peerMessage != null ? peerMessage : "HTTP " + re.getStatusCode().value());
             }
-            return "Device: " + alias + " ran into an error receiving the file";
+            return alias + " ran into an error receiving the file";
         }
         if (e instanceof ResourceAccessException) {
-            return "Device: " + alias + " went offline";
+            return alias + " went offline";
         }
         return "Couldn't reach " + alias;
     }
