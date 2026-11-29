@@ -98,7 +98,7 @@ All errors use the same shape:
 
 | Status | When                                                                                      |
 |--------|-------------------------------------------------------------------------------------------|
-| 400    | Invalid input: missing or invalid JSON, a missing field, a missing `file` part, or a file whose size doesn't match the offer. `message` says what's wrong |
+| 400    | Invalid input: missing or invalid JSON, a missing field, a `fileSize` of 0 or less (empty files can't be sent), a missing `file` part, or a file whose size doesn't match the offer. `message` says what's wrong |
 | 404    | Unknown endpoint or transfer ID, or the peer is no longer on the network                  |
 | 405    | Wrong HTTP method for the endpoint                                                        |
 | 409    | Transfer isn't in the right state (e.g. `/send` before it was accepted, or `/respond` after the offer expired or was answered) |
@@ -195,6 +195,7 @@ saved (for example, a bad `Content-Range` header or a disk error), when the send
 (see the timeouts above), or when the receiving app is shut down normally.
 
 The maximum file size is 10 GB. Larger offers are rejected at `/start` with a `413`.
+Empty files (`fileSize` of 0) are rejected at `/start` with a `400`.
 
 ## Configuration
 
