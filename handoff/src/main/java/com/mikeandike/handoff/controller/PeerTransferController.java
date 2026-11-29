@@ -1,14 +1,14 @@
 package com.mikeandike.handoff.controller;
 
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.multipart.MultipartFile;
 
 import com.mikeandike.handoff.dto.TransferDecision;
 import com.mikeandike.handoff.dto.TransferRequest;
@@ -37,9 +37,13 @@ public class PeerTransferController {
         summary = "Receive file bytes for an accepted transfer",
         description = "Called by a peer’s backend after its offer was accepted. The peer uploads the file bytes here; this device writes them to its download directory."
     )
-    @PostMapping(value = "/{transferId}/upload", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<Void> receiveUpload(@PathVariable String transferId, @RequestParam("file") MultipartFile file){
-        transferService.receiveFile(transferId, file);
+    @PostMapping(value = "/{transferId}/upload", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public ResponseEntity<Void> receiveUpload(
+        @PathVariable String transferId, 
+        @RequestHeader(HttpHeaders.CONTENT_RANGE) String contentRange,
+        @RequestHeader(value = "X-File-Name", defaultValue="uploaded-file.bin") String fileName,
+        @RequestBody byte[] chunkData){
+        transferService.receiveFile(transferId, contentRange, fileName, chunkData);
         return ResponseEntity.ok().build();
     }
 }

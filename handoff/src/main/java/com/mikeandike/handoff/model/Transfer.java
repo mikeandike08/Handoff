@@ -16,7 +16,11 @@ public class Transfer {
     private final String fileName;
     private final long fileSize;
     private final String createdAt;
+    private String completedAt;
     private final boolean outgoing;
+
+    // The final file name (Could be saved as file(1).zip)
+    private String savedAs;
 
     // Receiving side only: completed with the user's answer, or null if the offer expired
     private final CompletableFuture<Boolean> decision = new CompletableFuture<>();
@@ -49,18 +53,33 @@ public class Transfer {
     }
 
     /** Ends the transfer with an optional reason. Does nothing if it already finished. */
-    public synchronized void finish(TransferState finalState, String reason) {
+    public synchronized void finishError(TransferState finalState, String reason) {
         if (state.isFinished()) return;
         state = finalState;
         error = reason;
         updatedAt = Instant.now();
+        completedAt = Instant.now().toString();
+    }
+
+    public void setCompletedAt() {
+        completedAt = Instant.now().toString();
     }
 
     public void fail(String reason) {
-        finish(TransferState.FAILED, reason);
+        finishError(TransferState.FAILED, reason);
+    }
+    
+    public void setSavedAs(String savedName) {
+        savedAs = savedName;
     }
 
-    public void addBytes(long n) { this.bytesTransferred += n; }
+    public void addBytes(long n) 
+    { 
+        this.bytesTransferred += n; 
+        if (n > 0) {
+            this.updatedAt = Instant.now();
+        }
+    }
 
     public synchronized TransferState getState() { return state; }
     public synchronized String getError() { return error; }
@@ -76,4 +95,6 @@ public class Transfer {
     public boolean isOutgoing() { return outgoing; }
     public long getBytesTransferred() { return bytesTransferred; }
     public CompletableFuture<Boolean> getDecision() { return decision; }
+    public String getCompletedAt() { return completedAt; }
+    public String getSavedAs() { return savedAs; }
 }

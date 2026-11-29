@@ -52,7 +52,13 @@ Called by another device's backend (not for the browser):
 | Method | Endpoint                                  | Description                                          |
 |--------|-------------------------------------------|------------------------------------------------------|
 | POST   | `/api/peer/transfer/request`              | Receive an offer and wait for the local user's decision |
-| POST   | `/api/peer/transfer/{transferId}/upload`  | Receive the file bytes                               |
+| POST   | `/api/peer/transfer/{transferId}/upload`  | Receive one chunk of the file (see below)            |
+
+The sender uploads the file in 1 MB chunks, one request per chunk. Each request has an
+`application/octet-stream` body and two headers:
+- `Content-Range: bytes {start}-{end}/{total}`: where the chunk goes in the file. `start` and `end`
+  are byte positions and both are included, so a chunk holds `end - start + 1` bytes.
+- `X-File-Name`: the original file name.
 
 Transfer endpoints return a `TransferView`:
 
@@ -63,16 +69,26 @@ Transfer endpoints return a `TransferView`:
       "peerNumber": 4070,
       "fileName": "photo.jpg",
       "fileSize": 204800,
-      "state": "FAILED",
-      "bytesTransferred": 0,
-      "outgoing": true,
-      "error": "Soggy Waffle went offline",
-      "createdAt": "2026-11-14T15:02:11Z"
+      "state": "COMPLETE",
+      "bytesTransferred": 204800,
+      "outgoing": false,
+      "error": null,
+      "createdAt": "2026-11-14T15:02:11Z",
+      "updatedAt": "2026-11-14T15:02:19Z",
+      "completedAt": "2026-11-14T15:02:19Z",
+      "savedAs": "photo (1).jpg"
     }
 
-`peerAlias` and `peerNumber` are the other device's name, so an incoming offer can show who it's
-from without looking it up in `/api/devices`. `error` explains a `FAILED`, `EXPIRED` or
-automatically `DECLINED` transfer, and is `null` otherwise.
+- `peerAlias` and `peerNumber` are the other device's name, so an incoming offer can show who it's
+  from without looking it up in `/api/devices`.
+- `bytesTransferred` counts up while the transfer is `TRANSFERRING`, so `bytesTransferred / fileSize`
+  can drive a progress bar.
+- `error` explains a `FAILED`, `EXPIRED` or automatically `DECLINED` transfer, and is `null` otherwise.
+- `updatedAt` is the last time the state changed or bytes arrived.
+- `completedAt` is when the transfer finished, successfully or not. `null` until then.
+- `savedAs` is the file name the receiver actually saved, which differs from `fileName` when a file
+  with that name already existed. Only set on the receiving side once the transfer is `COMPLETE`.
+  It's a bare file name, never a full path.
 
 ### Errors
 
@@ -82,7 +98,7 @@ All errors use the same shape:
 
 | Status | When                                                                                      |
 |--------|-------------------------------------------------------------------------------------------|
-| 400    | Invalid input: missing or invalid JSON, a missing field, a missing `file` part, or a file whose size doesn't match the offer. `message` says what's wrong |
+| 400    | Invalid input: missing or invalid JSON, a missing field, a `fileSize` of 0 or less (empty files can't be sent), a missing `file` part, or a file whose size doesn't match the offer. `message` says what's wrong |
 | 404    | Unknown endpoint or transfer ID, or the peer is no longer on the network                  |
 | 405    | Wrong HTTP method for the endpoint                                                        |
 | 409    | Transfer isn't in the right state (e.g. `/send` before it was accepted, or `/respond` after the offer expired or was answered) |
@@ -129,9 +145,14 @@ A transfer takes two steps: the sender asks permission, then uploads the file on
 3. **Sender UI** polls `GET /api/transfer/{transferId}/status` until the state becomes `ACCEPTED`,
    `DECLINED`, `EXPIRED` (no answer within 60 seconds) or `FAILED`.
 4. If accepted, **sender UI** calls `POST /api/transfer/{transferId}/send` with the file as multipart
-   field `file`. Its size must match the `fileSize` sent to `/start`. The sender's backend streams the
-   file to the peer, which saves it to its download folder.
+   field `file`. Its size must match the `fileSize` sent to `/start`. The sender's backend sends the
+   file to the peer in 1 MB chunks, and the peer writes each one into its download folder.
 5. Either side can check progress with `GET /api/transfer/{transferId}/status`.
+
+The transfer stays `ACCEPTED` with `bytesTransferred: 0` while the browser uploads the file to its
+own backend, because Spring only hands the file over once that upload is finished. It switches to
+`TRANSFERRING` as soon as bytes start moving to the peer. For a large file this can take a few
+seconds, so the sender UI should show its own "preparing" state during that upload.
 
 After a page refresh, `GET /api/transfer` lists every transfer this device still knows about, so the UI
 can pick up where it left off.
@@ -141,8 +162,8 @@ can pick up where it left off.
 | State          | Meaning                                         |
 |----------------|-------------------------------------------------|
 | `PENDING`      | Offered, waiting for the receiver to decide     |
-| `ACCEPTED`     | Accepted, file not sent yet                     |
-| `TRANSFERRING` | File is being sent                              |
+| `ACCEPTED`     | Accepted, no bytes sent to the peer yet         |
+| `TRANSFERRING` | Bytes are moving to the peer, `bytesTransferred` is counting up |
 | `COMPLETE`     | File was saved on the receiver                  |
 | `DECLINED`     | Receiver said no, or the offer was rejected automatically (`error` says why) |
 | `EXPIRED`      | Receiver didn't answer within 60 seconds        |
@@ -150,7 +171,13 @@ can pick up where it left off.
 
 Transfers are kept in memory only and are cleared on restart. Finished transfers
 (`COMPLETE`, `DECLINED`, `EXPIRED`, `FAILED`) are removed 5 minutes after they finish.
-An `ACCEPTED` transfer whose file is never sent is marked `FAILED` after 10 minutes.
+Stuck transfers are checked every 30 seconds:
+- An `ACCEPTED` transfer whose file is never sent is marked `FAILED` after 10 minutes.
+- A `TRANSFERRING` transfer that receives no bytes for 1 minute (for example, the sender's app was
+  closed) is marked `FAILED` with "The sender stopped sending bytes", and the partial file is deleted.
+
+Because of the 30-second check interval, a stuck transfer can take up to 30 seconds longer than
+these timeouts to be marked `FAILED`.
 
 ### Received files
 
@@ -160,9 +187,15 @@ The sender's file name is cleaned before saving:
 - Names like `.`, `..` or a blank name become `untitled`.
 
 Existing files are never overwritten. If `report.zip` already exists, the new file is saved as
-`report (1).zip`, then `report (2).zip`, and so on.
+`report (1).zip`, then `report (2).zip`, and so on. The receiver's `savedAs` field shows which
+name was used.
+
+If a transfer fails partway through, the partial file is deleted: when a chunk can't be received or
+saved (for example, a bad `Content-Range` header or a disk error), when the sender stops sending
+(see the timeouts above), or when the receiving app is shut down normally.
 
 The maximum file size is 10 GB. Larger offers are rejected at `/start` with a `413`.
+Empty files (`fileSize` of 0) are rejected at `/start` with a `400`.
 
 ## Configuration
 
@@ -196,7 +229,8 @@ CORS is open to `http://localhost:5173` (the Vite dev server) by default. Change
 ## Known limitations
 
 - One file per transfer.
-- `bytesTransferred` only updates when a transfer finishes, so there's no live progress bar yet.
+- A file being received is written under its final name while it's in progress. If the receiving app
+  is force-killed or crashes mid-transfer, the partial file stays in the download folder.
 - Transfer history is lost when the app restarts.
 - Both devices need the same version of Handoff. The device-to-device messages changed in this
   version, so an older build can't send to or receive from a newer one.
