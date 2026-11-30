@@ -7,5 +7,8 @@ public record TransferRequest(
     String fromAlias,
     int fromNumber,
     String fileName,
-    Long fileSize
+    Long fileSize,
+    Integer textLength,
+    String type,
+    String text
 ){}

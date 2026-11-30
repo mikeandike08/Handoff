@@ -38,6 +38,7 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.mikeandike.handoff.dto.DeviceInfo;
+import com.mikeandike.handoff.dto.StartTextTransferRequest;
 import com.mikeandike.handoff.dto.StartTransferRequest;
 import com.mikeandike.handoff.dto.TransferDecision;
 import com.mikeandike.handoff.dto.TransferRequest;
@@ -134,6 +135,31 @@ public class TransferService {
      * Creates an outgoing transfer in PENDING and sends the offer in the background.
      * The UI polls /status to see the receiver's answer.
      */
+    public TransferView startTextTransfer(StartTextTransferRequest req) {
+        if (req == null) throw new BadRequestException("Request body is required");
+        if (isBlank(req.deviceId())) throw new BadRequestException("deviceId is required");
+        if (isBlank(req.text())) throw new BadRequestException("text is required");
+
+        PeerInfo peer = requirePeer(req.deviceId());
+        DeviceInfo me = DeviceInfo.from(deviceStore.getDevice());
+
+
+        String transferId = UUID.randomUUID().toString();
+        Transfer transfer = new Transfer(transferId, peer.info().id(), peer.info().alias(), peer.info().number(),
+            null, null, true, "TEXT", req.text().length());
+        transfers.put(transferId, transfer);
+
+        TransferRequest offer = new TransferRequest(transferId, me.id(), me.alias(), me.number(),
+            null, null, req.text().length(), "TEXT", null);
+        offerExecutor.submit(() -> sendOffer(transfer, peer, offer));
+
+        return toView(transfer);
+    }
+
+    /**
+     * Creates an outgoing transfer in PENDING and sends the offer in the background.
+     * The UI polls /status to see the receiver's answer.
+     */
     public TransferView startTransfer(StartTransferRequest req) {
         if (req == null) throw new BadRequestException("Request body is required");
         if (isBlank(req.deviceId())) throw new BadRequestException("deviceId is required");
@@ -151,11 +177,11 @@ public class TransferService {
 
         String transferId = UUID.randomUUID().toString();
         Transfer transfer = new Transfer(transferId, peer.info().id(), peer.info().alias(), peer.info().number(),
-            req.fileName(), req.fileSize(), true);
+            req.fileName(), req.fileSize(), true, "FILE", null);
         transfers.put(transferId, transfer);
 
         TransferRequest offer = new TransferRequest(transferId, me.id(), me.alias(), me.number(),
-            req.fileName(), req.fileSize());
+            req.fileName(), req.fileSize(), null, "FILE", null);
         offerExecutor.submit(() -> sendOffer(transfer, peer, offer));
 
         return toView(transfer);
@@ -280,8 +306,9 @@ public class TransferService {
         }
 
         String alias = isBlank(req.fromAlias()) ? "Unknown device" : req.fromAlias();
+        //----- FOR NOW SET TYPE TO "FILE" AND TEXT LENGTH TO NULL, CHECK LATER IF THIS IS CORRECT -----
         Transfer transfer = new Transfer(req.transferId(), req.fromDeviceId(), alias, req.fromNumber(),
-            req.fileName(), req.fileSize(), false);
+            req.fileName(), req.fileSize(), false, "FILE", null);
         if (transfers.putIfAbsent(req.transferId(), transfer) != null) {
             throw new IllegalStateException("Transfer " + req.transferId() + " already exists");
         }
@@ -469,7 +496,7 @@ public class TransferService {
     private TransferView toView(Transfer t) {
         return new TransferView(t.getTransferId(), t.getPeerDeviceId(), t.getPeerAlias(), t.getPeerNumber(),
             t.getFileName(), t.getFileSize(), t.getState().name(), t.getBytesTransferred(),
-            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs());
+            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs(), t.getType(), t.getTextLength());
     }
 
     /** Turns an exception from calling a peer into a message the UI can show. */
