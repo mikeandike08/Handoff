@@ -233,7 +233,7 @@ public class TransferService {
         }
     }
 
-    public void sendText(String transferId, String text){
+    private void sendText(String transferId, String text){
         Transfer transfer = requireTransfer(transferId);
         if (!transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is incoming, not outgoing");
         if (isBlank(text)) throw new BadRequestException("Text can not be empty.");
@@ -363,6 +363,14 @@ public class TransferService {
                     "File is over the receiver's " + humanSize(maxFileSize) + " limit");
             }
         }
+
+        // Convert the text characters into bytes
+        int bytes = req.text().getBytes(StandardCharsets.UTF_8).length;
+
+        if (bytes > maxTextSize) {
+            throw new PayloadTooLargeException("Text is " + humanSize(bytes) + " which is over the " + humanSize(maxTextSize) + " limit.");
+        }
+        
         String alias = isBlank(req.fromAlias()) ? "Unknown device" : req.fromAlias();
 
         Transfer transfer = new Transfer(req.transferId(), req.fromDeviceId(), alias, req.fromNumber(),
