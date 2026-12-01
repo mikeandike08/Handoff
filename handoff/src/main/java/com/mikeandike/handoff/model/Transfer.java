@@ -14,10 +14,14 @@ public class Transfer {
     private final String peerAlias;
     private final int peerNumber;
     private final String fileName;
-    private final long fileSize;
+    private final Long fileSize;
     private final String createdAt;
     private String completedAt;
     private final boolean outgoing;
+
+    private final Integer textLength;
+    private String text;
+    private final String type;
 
     // The final file name (Could be saved as file(1).zip)
     private String savedAs;
@@ -31,7 +35,7 @@ public class Transfer {
     private volatile long bytesTransferred;
 
     public Transfer(String transferId, String peerDeviceId, String peerAlias, int peerNumber,
-                    String fileName, long fileSize, boolean outgoing) {
+                    String fileName, Long fileSize, boolean outgoing, String type, Integer textLength) {
         this.transferId = transferId;
         this.peerDeviceId = peerDeviceId;
         this.peerAlias = peerAlias;
@@ -42,6 +46,8 @@ public class Transfer {
         Instant now = Instant.now();
         this.createdAt = now.toString();
         this.updatedAt = now;
+        this.textLength = textLength;
+        this.type = type;
     }
 
     /** Moves to {@code next} only if the transfer is currently in {@code expected}. */
@@ -73,6 +79,10 @@ public class Transfer {
         savedAs = savedName;
     }
 
+    public void setText(String t){
+        this.text = t;
+    }
+
     public void addBytes(long n) 
     { 
         this.bytesTransferred += n; 
@@ -90,11 +100,14 @@ public class Transfer {
     public String getPeerAlias() { return peerAlias; }
     public int getPeerNumber() { return peerNumber; }
     public String getFileName() { return fileName; }
-    public long getFileSize() { return fileSize; }
+    public Long getFileSize() { return fileSize; }
     public String getCreatedAt() { return createdAt; }
     public boolean isOutgoing() { return outgoing; }
     public long getBytesTransferred() { return bytesTransferred; }
     public CompletableFuture<Boolean> getDecision() { return decision; }
     public String getCompletedAt() { return completedAt; }
     public String getSavedAs() { return savedAs; }
+    public String getType() { return type; }
+    public Integer getTextLength() { return textLength; }
+    public String getText() { return text; }
 }

@@ -1,5 +1,5 @@
 # Handoff
-An application that allows you to transfer files locally between devices, as long as you're on the same network.
+An application that allows you to transfer files and text snippets locally between devices, as long as you're on the same network.
 
 ## Running
 
@@ -34,13 +34,14 @@ API docs (Swagger UI) are available at `http://localhost:8080/swagger-ui.html` o
 Devices are sorted alphabetically by `alias` (case-insensitive), with `number` as a tiebreaker.
 This device is never included in its own list.
 
-### File transfer
+### Transfers
 
 Called by the frontend:
 
 | Method | Endpoint                             | Body                                      | Description                                        |
 |--------|--------------------------------------|-------------------------------------------|----------------------------------------------------|
 | POST   | `/api/transfer/start`                | JSON `{ deviceId, fileName, fileSize }`   | Offer a file to a peer. Returns right away in `PENDING` |
+| POST   | `/api/transfer/start-text`           | JSON `{ deviceId, text }`                 | Offer a text snippet to a peer. Returns right away in `PENDING`; the text is sent automatically once accepted (see [Text transfer](#text-transfer)) |
 | GET    | `/api/transfer`                      | –                                         | All transfers this device knows about, newest first |
 | GET    | `/api/transfer/incoming`             | –                                         | Offers waiting for this user's decision (poll this) |
 | POST   | `/api/transfer/{transferId}/respond` | JSON `{ accepted }`                       | Accept or decline an incoming offer                |
@@ -53,6 +54,7 @@ Called by another device's backend (not for the browser):
 |--------|-------------------------------------------|------------------------------------------------------|
 | POST   | `/api/peer/transfer/request`              | Receive an offer and wait for the local user's decision |
 | POST   | `/api/peer/transfer/{transferId}/upload`  | Receive one chunk of the file (see below)            |
+| POST   | `/api/peer/transfer/{transferId}/upload-text` | Receive the text of an accepted text transfer, as a `text/plain; charset=UTF-8` body |
 
 The sender uploads the file in 1 MB chunks, one request per chunk. Each request has an
 `application/octet-stream` body and two headers:
@@ -76,13 +78,45 @@ Transfer endpoints return a `TransferView`:
       "createdAt": "2026-11-14T15:02:11Z",
       "updatedAt": "2026-11-14T15:02:19Z",
       "completedAt": "2026-11-14T15:02:19Z",
-      "savedAs": "photo (1).jpg"
+      "savedAs": "photo (1).jpg",
+      "type": "FILE",
+      "textLength": null,
+      "text": null
     }
 
+The same transfer as a text snippet, on the receiving side after it's `COMPLETE`:
+
+    {
+      "transferId": "c1a9…",
+      "peerDeviceId": "tuua3v",
+      "peerAlias": "Unhinged Goose",
+      "peerNumber": 4165,
+      "fileName": null,
+      "fileSize": null,
+      "state": "COMPLETE",
+      "bytesTransferred": 0,
+      "outgoing": false,
+      "error": null,
+      "createdAt": "2026-11-30T15:02:11Z",
+      "updatedAt": "2026-11-30T15:02:15Z",
+      "completedAt": "2026-11-30T15:02:15Z",
+      "savedAs": null,
+      "type": "TEXT",
+      "textLength": 26,
+      "text": "ssh mike@10.0.0.12 -p 2222"
+    }
+
+- `type` is `"FILE"` or `"TEXT"`, on both sides. Use it to pick the offer wording and the Complete screen.
+- `fileName`, `fileSize` and `savedAs` are `null` for text transfers.
+- `textLength` is the snippet's length in characters, so an incoming text offer can say "142 characters"
+  before it's accepted. `null` for file transfers. It's counted the way Java counts `String.length()`,
+  so an emoji counts as 2.
+- `text` is the snippet itself. It's only set on the **receiving** side, and only once the transfer is
+  `COMPLETE`. It's `null` on the sending side, before `COMPLETE`, and for file transfers.
 - `peerAlias` and `peerNumber` are the other device's name, so an incoming offer can show who it's
   from without looking it up in `/api/devices`.
 - `bytesTransferred` counts up while the transfer is `TRANSFERRING`, so `bytesTransferred / fileSize`
-  can drive a progress bar.
+  can drive a progress bar. It stays `0` for text transfers.
 - `error` explains a `FAILED`, `EXPIRED` or automatically `DECLINED` transfer, and is `null` otherwise.
 - `updatedAt` is the last time the state changed or bytes arrived.
 - `completedAt` is when the transfer finished, successfully or not. `null` until then.
@@ -98,12 +132,12 @@ All errors use the same shape:
 
 | Status | When                                                                                      |
 |--------|-------------------------------------------------------------------------------------------|
-| 400    | Invalid input: missing or invalid JSON, a missing field, a `fileSize` of 0 or less (empty files can't be sent), a missing `file` part, or a file whose size doesn't match the offer. `message` says what's wrong |
+| 400    | Invalid input: missing or invalid JSON, a missing field, a `fileSize` of 0 or less (empty files can't be sent), empty or blank `text`, a missing `file` part, or a file whose size doesn't match the offer. `message` says what's wrong |
 | 404    | Unknown endpoint or transfer ID, or the peer is no longer on the network                  |
 | 405    | Wrong HTTP method for the endpoint                                                        |
 | 409    | Transfer isn't in the right state (e.g. `/send` before it was accepted, or `/respond` after the offer expired or was answered) |
-| 413    | `fileSize` is over the 10 GB limit (checked at `/start`, before the receiver sees the offer) |
-| 415    | Wrong or missing `Content-Type` (JSON endpoints need `application/json`, `/send` needs `multipart/form-data`) |
+| 413    | `fileSize` is over the 10 GB limit (checked at `/start`), or `text` is over the 1 MB limit (checked at `/start-text`). Both are checked before the receiver sees the offer |
+| 415    | Wrong or missing `Content-Type` (JSON endpoints need `application/json`, `/send` needs `multipart/form-data`, `/upload-text` needs `text/plain`) |
 | 502    | The peer couldn't be reached or rejected the upload. The transfer is marked `FAILED`     |
 | 500    | Unexpected error on this device                                                           |
 
@@ -164,7 +198,7 @@ can pick up where it left off.
 | `PENDING`      | Offered, waiting for the receiver to decide     |
 | `ACCEPTED`     | Accepted, no bytes sent to the peer yet         |
 | `TRANSFERRING` | Bytes are moving to the peer, `bytesTransferred` is counting up |
-| `COMPLETE`     | File was saved on the receiver                  |
+| `COMPLETE`     | File was saved on the receiver, or the text was delivered |
 | `DECLINED`     | Receiver said no, or the offer was rejected automatically (`error` says why) |
 | `EXPIRED`      | Receiver didn't answer within 60 seconds        |
 | `FAILED`       | Something went wrong, such as the peer going offline (`error` says what) |
@@ -196,6 +230,34 @@ saved (for example, a bad `Content-Range` header or a disk error), when the send
 
 The maximum file size is 10 GB. Larger offers are rejected at `/start` with a `413`.
 Empty files (`fileSize` of 0) are rejected at `/start` with a `400`.
+
+## Text transfer
+
+A text snippet (a link, a command, a code) is sent with one call from the sender's UI. There's no
+`/send` step: the sender's backend sends the text itself as soon as the receiver accepts.
+
+1. **Sender UI** calls `POST /api/transfer/start-text` with the peer's `id` and the `text`:
+
+       { "deviceId": "5mem8t", "text": "ssh mike@10.0.0.12 -p 2222" }
+
+   It returns right away with the transfer in `PENDING`, `type: "TEXT"` and `textLength` set.
+2. **Receiver UI** sees the offer in `GET /api/transfer/incoming` with `type: "TEXT"` and `textLength`,
+   but **not** the text itself, and answers with `POST /api/transfer/{transferId}/respond` as for files.
+3. If accepted, the sender's backend immediately sends the text to the receiver. Both sides go
+   `ACCEPTED` → `TRANSFERRING` → `COMPLETE`, usually too fast to see the middle states.
+4. **Receiver UI** reads the text from the `text` field of `GET /api/transfer/{transferId}/status`
+   once the state is `COMPLETE`. The sender's `text` is always `null`.
+
+If the offer is declined or expires, the text never leaves the sender's machine.
+
+Received text is kept in memory only, like the rest of the transfer, and is never written to the
+download folder. It's removed with the transfer 5 minutes after it finishes, so the UI should keep its
+own copy if it needs to show the text for longer.
+
+The maximum text size is 1 MB, measured in UTF-8 bytes. Larger snippets are rejected at `/start-text`
+with a `413`. Empty or blank text is rejected with a `400`. The receiver also declines a text offer whose
+`textLength` is over its own limit, with `error` saying why. The limit is set with `handoff.max-text-size`
+in `application.properties`.
 
 ## Configuration
 
