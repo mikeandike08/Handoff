@@ -355,8 +355,8 @@ public class TransferService {
         if (isBlank(req.transferId())) throw new BadRequestException("transferId is required");
         if (isBlank(req.fromDeviceId())) throw new BadRequestException("fromDeviceId is required");
         if (isBlank(req.fileName()) && req.type().equals("FILE")) throw new BadRequestException("fileName is required");
-        if (req.fileSize() != null && req.type().equals("FILE")){
-            if (req.fileSize() < 0) throw new BadRequestException("fileSize is required");
+        if (req.type().equals("FILE")){
+            if (req.fileSize() == null || req.fileSize() < 0) throw new BadRequestException("fileSize is required and must be positive");
 
             if (req.fileSize() > maxFileSize) {
                 return new TransferDecision(TransferState.DECLINED,
@@ -365,11 +365,11 @@ public class TransferService {
         }
 
         // Convert the text characters into bytes
-        if (req.text() != null){
-            int bytes = req.text().getBytes(StandardCharsets.UTF_8).length;
-
-            if (bytes > maxTextSize) {
-                throw new PayloadTooLargeException("Text is " + humanSize(bytes) + " which is over the " + humanSize(maxTextSize) + " limit.");
+        if (req.type().equals("TEXT")){
+            if (req.textLength() == 0 || req.textLength() == null) throw new BadRequestException("Text must have more than 0 characters");
+            if (req.textLength() > maxTextSize) {
+                return new TransferDecision(TransferState.DECLINED,
+                    "Text is over the receiver's " + humanSize(maxTextSize) + " limit");
             }
         }
         
