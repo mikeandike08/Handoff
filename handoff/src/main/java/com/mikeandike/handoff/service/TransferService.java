@@ -599,7 +599,7 @@ public class TransferService {
                 return alias + " rejected the transfer: "
                     + (peerMessage != null ? peerMessage : "HTTP " + re.getStatusCode().value());
             }
-            return alias + " ran into an error receiving the file";
+            return alias + " ran into an error receiving the transfer";
         }
         if (e instanceof ResourceAccessException) {
             return alias + " went offline";
