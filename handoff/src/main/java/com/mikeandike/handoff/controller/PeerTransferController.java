@@ -50,7 +50,7 @@ public class PeerTransferController {
     @Operation (
         summary= "Receive text snippets from a transfer"
     )
-    @PostMapping(value = "/{transferId}/upload-text", consumes=MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(value = "/{transferId}/upload-text", consumes=MediaType.TEXT_PLAIN_VALUE)
     public ResponseEntity<Void> receiveText(
         @PathVariable String transferId,
         @RequestBody String text

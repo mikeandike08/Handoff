@@ -250,7 +250,7 @@ public class TransferService {
         try {
             uploadClient.post()
                 .uri(peerUrl(peer, "/api/peer/transfer/" + transferId + "/upload-text"))
-                .contentType(MediaType.APPLICATION_JSON)
+                .contentType(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8))
                 .body(text)
                 .retrieve()
                 .toBodilessEntity();
@@ -365,10 +365,12 @@ public class TransferService {
         }
 
         // Convert the text characters into bytes
-        int bytes = req.text().getBytes(StandardCharsets.UTF_8).length;
+        if (req.text() != null){
+            int bytes = req.text().getBytes(StandardCharsets.UTF_8).length;
 
-        if (bytes > maxTextSize) {
-            throw new PayloadTooLargeException("Text is " + humanSize(bytes) + " which is over the " + humanSize(maxTextSize) + " limit.");
+            if (bytes > maxTextSize) {
+                throw new PayloadTooLargeException("Text is " + humanSize(bytes) + " which is over the " + humanSize(maxTextSize) + " limit.");
+            }
         }
         
         String alias = isBlank(req.fromAlias()) ? "Unknown device" : req.fromAlias();
