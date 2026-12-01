@@ -235,6 +235,7 @@ public class TransferService {
 
     private void sendText(String transferId, String text){
         Transfer transfer = requireTransfer(transferId);
+         if (transfer.getType().equals("FILE")) throw new IllegalStateException("Transfer is a FILE transfer, does not take text.");
         if (!transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is incoming, not outgoing");
         if (isBlank(text)) throw new BadRequestException("Text can not be empty.");
 
@@ -274,6 +275,7 @@ public class TransferService {
 
     public void sendFile(String transferId, MultipartFile file) {
         Transfer transfer = requireTransfer(transferId);
+        if (transfer.getType().equals("TEXT")) throw new IllegalStateException("Transfer is a TEXT transfer, does not take a file.");
         if (!transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is incoming, not outgoing");
         if (file.getSize() != transfer.getFileSize()) {
             throw new BadRequestException("File is " + file.getSize() + " bytes but the offer said "
