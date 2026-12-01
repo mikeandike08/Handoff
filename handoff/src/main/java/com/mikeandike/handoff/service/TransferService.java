@@ -366,7 +366,7 @@ public class TransferService {
 
         // Convert the text characters into bytes
         if (req.type().equals("TEXT")){
-            if (req.textLength() == 0 || req.textLength() == null) throw new BadRequestException("Text must have more than 0 characters");
+            if (req.textLength() == null || req.textLength() == 0) throw new BadRequestException("Text must have more than 0 characters");
             if (req.textLength() > maxTextSize) {
                 return new TransferDecision(TransferState.DECLINED,
                     "Text is over the receiver's " + humanSize(maxTextSize) + " limit");
