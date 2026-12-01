@@ -43,7 +43,11 @@ export default function ReceiveScreen({ identity, onAttention }) {
         } catch {
           // Already cleaned up on our side
         }
-        if (!latest || latest.state !== 'PENDING') {
+        if (latest && ['ACCEPTED', 'TRANSFERRING', 'COMPLETE'].includes(latest.state)) {
+          // Accepted from another tab or window on this device: follow along
+          setTransfer(latest);
+          setView('progress');
+        } else if (!latest || latest.state !== 'PENDING') {
           setTransfer(latest ?? transfer);
           setView('gone');
         }

@@ -39,6 +39,10 @@ The output goes to `frontend/dist/`.
   then live progress, then a "Transfer complete" screen (the saved file name, or the received text with a
   Copy button) until you press Close. Offers are picked up even while you're on the Send screen; the
   Receive tab shows a dot when something needs your attention.
-- **Send**: see the Send screen issue.
+- **Send**: choose a **File** or write **Text** (Folder comes in v1.5), then click a nearby device and confirm.
+  The device's row shows "Waiting for … to accept", then for files "Preparing…" while the browser uploads
+  the file to this computer's backend, then the live progress bar, then **Done**. If it's declined, expires
+  or fails, the bar turns red and the **i** button shows why. Empty files, files over 10 GB and text over
+  1 MB are caught before anything is sent. The device list refreshes every few seconds, or with **Refresh**.
 
 If the backend isn't running, the page says so and reconnects on its own once it's back.
