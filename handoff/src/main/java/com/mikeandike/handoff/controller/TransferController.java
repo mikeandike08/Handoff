@@ -13,6 +13,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.mikeandike.handoff.dto.ListResponse;
 import com.mikeandike.handoff.dto.RespondRequest;
+import com.mikeandike.handoff.dto.StartTextTransferRequest;
 import com.mikeandike.handoff.dto.StartTransferRequest;
 import com.mikeandike.handoff.dto.TransferView;
 import com.mikeandike.handoff.service.TransferService;
@@ -34,6 +35,14 @@ public class TransferController {
     @PostMapping(value="/start", consumes=MediaType.APPLICATION_JSON_VALUE)
     public TransferView startTransfer(@RequestBody StartTransferRequest body){
         return transferService.startTransfer(body);
+    }
+
+    @Operation(summary="Offer a text snippet to a peer",
+        description="Returns right away with the transfer in PENDING."
+    )
+    @PostMapping(value="/start-text", consumes=MediaType.APPLICATION_JSON_VALUE)
+    public TransferView startTextTransfer(@RequestBody StartTextTransferRequest body){
+        return transferService.startTextTransfer(body);
     }
 
     @Operation(summary="List all transfers", description="Every transfer this device still knows about (incoming and outgoing), newest first. Use it to recover transfer IDs after a page refresh.")

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -79,6 +80,7 @@ public class TransferService {
     private final DeviceStore deviceStore;
     private final Path downloadDir;
     private final long maxFileSize;
+    private final long maxTextSize;
 
     // Offers wait for the receiver's answer, so they get a read timeout.
     // Uploads can legitimately take a long time, so they only get a connect timeout.
@@ -97,11 +99,13 @@ public class TransferService {
     public TransferService(MultiDeviceDiscovery discovery,
                            DeviceStore deviceStore,
                            @Value("${handoff.download-dir}") String downloadDir,
-                           @Value("${spring.servlet.multipart.max-file-size}") String maxFileSize) {
+                           @Value("${spring.servlet.multipart.max-file-size}") String maxFileSize,
+                           @Value("${handoff.max-text-size}") String maxTextSize) {
         this.discovery = discovery;
         this.deviceStore = deviceStore;
         this.downloadDir = Path.of(downloadDir);
         this.maxFileSize = DataSize.parse(maxFileSize).toBytes();
+        this.maxTextSize = DataSize.parse(maxTextSize).toBytes();
 
         HttpClient http = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -139,6 +143,13 @@ public class TransferService {
         if (req == null) throw new BadRequestException("Request body is required");
         if (isBlank(req.deviceId())) throw new BadRequestException("deviceId is required");
         if (isBlank(req.text())) throw new BadRequestException("text is required");
+        
+        // Convert the text characters into bytes
+        int bytes = req.text().getBytes(StandardCharsets.UTF_8).length;
+
+        if (bytes > maxTextSize) {
+            throw new PayloadTooLargeException("Text is " + humanSize(bytes) + " which is over the " + humanSize(maxTextSize) + " limit.");
+        }
 
         PeerInfo peer = requirePeer(req.deviceId());
         DeviceInfo me = DeviceInfo.from(deviceStore.getDevice());
@@ -151,7 +162,7 @@ public class TransferService {
 
         TransferRequest offer = new TransferRequest(transferId, me.id(), me.alias(), me.number(),
             null, null, req.text().length(), "TEXT", null);
-        offerExecutor.submit(() -> sendOffer(transfer, peer, offer));
+        offerExecutor.submit(() -> sendOffer(transfer, peer, offer, req.text()));
 
         return toView(transfer);
     }
@@ -182,12 +193,12 @@ public class TransferService {
 
         TransferRequest offer = new TransferRequest(transferId, me.id(), me.alias(), me.number(),
             req.fileName(), req.fileSize(), null, "FILE", null);
-        offerExecutor.submit(() -> sendOffer(transfer, peer, offer));
+        offerExecutor.submit(() -> sendOffer(transfer, peer, offer, null));
 
         return toView(transfer);
     }
 
-    private void sendOffer(Transfer transfer, PeerInfo peer, TransferRequest offer) {
+    private void sendOffer(Transfer transfer, PeerInfo peer, TransferRequest offer, String text) {
         try {
             TransferDecision decision = offerClient.post()
                 .uri(peerUrl(peer, "/api/peer/transfer/request"))
@@ -201,7 +212,13 @@ public class TransferService {
                 return;
             }
             switch (decision.state()) {
-                case ACCEPTED -> transfer.transition(TransferState.PENDING, TransferState.ACCEPTED);
+                case ACCEPTED -> {
+                    transfer.transition(TransferState.PENDING, TransferState.ACCEPTED);
+                    // If it is a text type, send it over now.
+                    if (offer.type().equals("TEXT")){
+                        sendText(transfer.getTransferId(), text);
+                    }
+                } 
                 case EXPIRED -> transfer.finishError(TransferState.EXPIRED, transfer.getPeerAlias() + " didn't respond in time");
                 default -> transfer.finishError(TransferState.DECLINED, decision.reason());
             }
@@ -212,6 +229,45 @@ public class TransferService {
             // Never leave the transfer stuck in PENDING, even on an Error
             if (transfer.getState() == TransferState.PENDING) {
                 transfer.fail("Unexpected error while sending the offer");
+            }
+        }
+    }
+
+    public void sendText(String transferId, String text){
+        Transfer transfer = requireTransfer(transferId);
+        if (!transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is incoming, not outgoing");
+        if (isBlank(text)) throw new BadRequestException("Text can not be empty.");
+
+        PeerInfo peer = discovery.getPeerInfo(transfer.getPeerDeviceId());
+        if (peer == null) throw new NotFoundException(transfer.getPeerAlias() + " isn't on the network right now");
+
+        // two /send calls for the same transfer can't both start
+        if (!transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING)) {
+            throw new IllegalStateException("Transfer not ready to send: " + transferId + " is " + transfer.getState());
+        }
+
+        // post to uploadClient peer/transfer
+        try {
+            uploadClient.post()
+                .uri(peerUrl(peer, "/api/peer/transfer/" + transferId + "/upload-text"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(text)
+                .retrieve()
+                .toBodilessEntity();
+
+            transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
+            transfer.setCompletedAt();
+        } catch (RestClientException e) {
+            String reason = describePeerFailure(transfer, e);
+            transfer.fail(reason);
+            throw new PeerUnavailableException(reason, e);
+        } catch (Exception e) {
+            transfer.fail("Couldn't read the file on this device");
+            throw new RuntimeException("Failed to send file for transfer " + transferId, e);
+        } finally {
+            // Never leave the transfer stuck in TRANSFERRING, even on an Error
+            if (transfer.getState() == TransferState.TRANSFERRING) {
+                transfer.fail("Unexpected error while sending the file");
             }
         }
     }
@@ -292,23 +348,25 @@ public class TransferService {
 
     // --- Receiving side ---
 
-    /** Called when a peer offers us a file. Waits for the local user's answer. */
+    /** Called when a peer offers us a transfer. Waits for the local user's answer. */
     public TransferDecision awaitDecision(TransferRequest req) {
         if (req == null) throw new BadRequestException("Request body is required");
+        if (isBlank(req.type())) throw new BadRequestException("Type is required");
         if (isBlank(req.transferId())) throw new BadRequestException("transferId is required");
         if (isBlank(req.fromDeviceId())) throw new BadRequestException("fromDeviceId is required");
-        if (isBlank(req.fileName())) throw new BadRequestException("fileName is required");
-        if (req.fileSize() == null || req.fileSize() < 0) throw new BadRequestException("fileSize is required");
+        if (isBlank(req.fileName()) && req.type().equals("FILE")) throw new BadRequestException("fileName is required");
+        if (req.fileSize() != null && req.type().equals("FILE")){
+            if (req.fileSize() < 0) throw new BadRequestException("fileSize is required");
 
-        if (req.fileSize() > maxFileSize) {
-            return new TransferDecision(TransferState.DECLINED,
-                "File is over the receiver's " + humanSize(maxFileSize) + " limit");
+            if (req.fileSize() > maxFileSize) {
+                return new TransferDecision(TransferState.DECLINED,
+                    "File is over the receiver's " + humanSize(maxFileSize) + " limit");
+            }
         }
-
         String alias = isBlank(req.fromAlias()) ? "Unknown device" : req.fromAlias();
-        //----- FOR NOW SET TYPE TO "FILE" AND TEXT LENGTH TO NULL, CHECK LATER IF THIS IS CORRECT -----
+
         Transfer transfer = new Transfer(req.transferId(), req.fromDeviceId(), alias, req.fromNumber(),
-            req.fileName(), req.fileSize(), false, "FILE", null);
+            req.fileName(), req.fileSize(), false, req.type(), req.textLength());
         if (transfers.putIfAbsent(req.transferId(), transfer) != null) {
             throw new IllegalStateException("Transfer " + req.transferId() + " already exists");
         }
@@ -351,6 +409,23 @@ public class TransferService {
         if (transfer.getState() != TransferState.PENDING || !transfer.getDecision().complete(accepted)) {
             throw new IllegalStateException("Transfer is no longer pending: " + transferId);
         }
+    }
+
+    public void receiveText(String transferId, String text){
+        Transfer transfer = requireTransfer(transferId);
+        if (transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is outgoing, not incoming");
+        if (transfer.getState() != TransferState.ACCEPTED && transfer.getState() != TransferState.TRANSFERRING) {
+            throw new IllegalStateException("Transfer not ready to Receive: " + transferId + " is " + transfer.getState() + " Error: " + transfer.getError());
+        }
+
+        // Transition to TRANSFERRING
+        transfer.transition(TransferState.ACCEPTED, TransferState.TRANSFERRING);
+
+        // Set our text
+        transfer.setText(text);
+
+        transfer.setCompletedAt();
+        transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
     }
 
     public void receiveFile(String transferId, String contentRange, String fileName, byte[] chunkData) {
@@ -496,7 +571,7 @@ public class TransferService {
     private TransferView toView(Transfer t) {
         return new TransferView(t.getTransferId(), t.getPeerDeviceId(), t.getPeerAlias(), t.getPeerNumber(),
             t.getFileName(), t.getFileSize(), t.getState().name(), t.getBytesTransferred(),
-            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs(), t.getType(), t.getTextLength());
+            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs(), t.getType(), t.getTextLength(), t.getText());
     }
 
     /** Turns an exception from calling a peer into a message the UI can show. */

@@ -1,7 +1,4 @@
 package com.mikeandike.handoff.dto;
-import java.lang.Long;
-import java.lang.Integer;
-
 import java.time.Instant;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -22,5 +19,6 @@ public record TransferView(
     @Schema(description="The time the transfer was completed, doesn't necessarily mean it was successful.", nullable=true) String completedAt,
     @Schema(description="The name the file was saved as", example="text (1).txt", nullable=true) String savedAs,
     @Schema(description="The type of transfer", allowableValues={"TEXT", "FILE"}) String type,
-    @Schema(description="The text snippet length", nullable=true) Integer textLength
+    @Schema(description="The text snippet length", nullable=true) Integer textLength,
+    @Schema(description="The text Snippet", nullable=true) String text
 ){}

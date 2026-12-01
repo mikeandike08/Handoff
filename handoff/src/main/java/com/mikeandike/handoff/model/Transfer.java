@@ -20,6 +20,7 @@ public class Transfer {
     private final boolean outgoing;
 
     private final Integer textLength;
+    private String text;
     private final String type;
 
     // The final file name (Could be saved as file(1).zip)
@@ -78,6 +79,10 @@ public class Transfer {
         savedAs = savedName;
     }
 
+    public void setText(String t){
+        this.text = t;
+    }
+
     public void addBytes(long n) 
     { 
         this.bytesTransferred += n; 
@@ -104,4 +109,5 @@ public class Transfer {
     public String getSavedAs() { return savedAs; }
     public String getType() { return type; }
     public Integer getTextLength() { return textLength; }
+    public String getText() { return text; }
 }
