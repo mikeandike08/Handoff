@@ -41,9 +41,8 @@ public class PeerTransferController {
     public ResponseEntity<Void> receiveUpload(
         @PathVariable String transferId, 
         @RequestHeader(HttpHeaders.CONTENT_RANGE) String contentRange,
-        @RequestHeader(value = "X-File-Name", defaultValue="uploaded-file.bin") String fileName,
         @RequestBody byte[] chunkData){
-        transferService.receiveFile(transferId, contentRange, fileName, chunkData);
+        transferService.receiveFile(transferId, contentRange, chunkData);
         return ResponseEntity.ok().build();
     }
 
