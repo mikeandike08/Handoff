@@ -1,14 +1,60 @@
 # Handoff
-An application that allows you to transfer files and text snippets locally between devices, as long as you're on the same network.
 
-## Running
+Send files and text between computers on the same network, with no cloud upload, no USB stick and no account.
+Open Handoff on both machines, pick a nearby device, and the other person gets an Accept/Decline prompt.
 
-Requires Java 25.
+![Sending a file with Handoff](docs/TransferExample.gif)
 
+## Features
+
+- **Finds nearby devices on its own.** No IP addresses to type. Each device gets a friendly alias, like
+  "Caffeinated Walrus #1234", and the real hostname is never shared.
+- **Files up to 10 GB**, sent in 1 MB chunks with a live progress bar on both sides.
+- **Text snippets** (links, commands, codes) that arrive exactly as sent, with a Copy button.
+- **Nothing arrives without consent.** The receiver accepts or declines every transfer, and unanswered offers
+  expire after 60 seconds.
+- **Handles failures.** If either computer drops off mid-transfer, the other side shows a clear error and the
+  half-written file is cleaned up. Existing files are never overwritten (`report (1).zip`).
+
+## Tech stack
+
+- **Backend:** Java 25, Spring Boot. A REST API with no database, since all state is in memory. UDP multicast
+  handles discovery, and a peer-to-peer HTTP API moves the data between devices.
+- **Frontend:** React and Vite (`frontend/`).
+
+## Quick start
+
+Requires Java 25 and Node 18+. Run both parts on each computer you want to use:
+
+    # Terminal 1: the backend (API on port 8080)
     cd handoff
     ./mvnw spring-boot:run
 
-API docs (Swagger UI) are available at `http://localhost:8080/swagger-ui.html` once the app is running.
+    # Terminal 2: the UI
+    cd frontend
+    npm install
+    npm run dev
+
+Then open http://localhost:5173. Do the same on a second computer on the same network, and the two will see
+each other under **Send**.
+
+To try it on one machine, see [Running two instances on one machine](#running-two-instances-on-one-machine)
+and [`frontend/README.md`](frontend/README.md).
+
+API docs (Swagger UI) are at `http://localhost:8080/swagger-ui.html` while the backend is running.
+
+## Security
+
+Handoff v1 is meant for **trusted networks** such as your home or office. There's no device pairing or
+encryption yet: anyone on the same network running Handoff can send you an offer (you still have to accept it),
+and transfers aren't encrypted. Pairing and encryption are planned for v2.
+
+## Roadmap
+
+- **v1** (done): device discovery, file and text transfer, live progress, and the web UI
+- **v1.5:** sending whole folders
+- **v2:** security, meaning device pairing and encrypted transfers
+- **v3:** quality-of-life improvements
 
 ## API
 
@@ -285,7 +331,11 @@ will appear in `/tmp/handoff-b-dl`.
 
 ## Frontend
 
-CORS is open to `http://localhost:5173` (the Vite dev server) by default. Change
+The UI lives in `frontend/`. See [`frontend/README.md`](frontend/README.md) for how to run it, including one UI
+per backend when testing two instances on one machine.
+
+In development, the Vite dev server forwards `/api` calls to the backend, so the browser doesn't need CORS.
+For calling the API directly from a browser, CORS is open to `http://localhost:5173` by default. Change
 `app.cors.allowed-origin` in `handoff/src/main/resources/application.properties` to use a different origin.
 
 ## Known limitations
