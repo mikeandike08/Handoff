@@ -7,7 +7,7 @@
 #   - both sides end COMPLETE
 #   - B's /status has the exact text (newlines, quotes, unicode, backslashes intact)
 #   - A's /status never shows the text
-#   - fileSize / savedAs are null on both sides; fileName is null on A and "untitled" on B
+#   - fileName / fileSize / savedAs are null on both sides
 #   - nothing new shows up in B's download dir
 #
 # Decline path: B declines a second snippet, and checks:
@@ -183,12 +183,10 @@ check "A never shows the text" "$(echo "$SA" | field_kind text)" null
 check "B's type is TEXT" "$(echo "$SB" | json type)" TEXT
 for side in A B; do
   body=$SA; [[ $side == B ]] && body=$SB
-  for f in fileSize savedAs; do
+  for f in fileName fileSize savedAs; do
     check "$side's $f is null" "$(echo "$body" | field_kind "$f")" null
   done
 done
-check "A's fileName is null" "$(echo "$SA" | field_kind fileName)" null
-check "B's fileName is \"untitled\"" "$(echo "$SB" | json fileName)" untitled
 
 NEW_FILES=$(find "$RECEIVER_DL" -type f -newer "$WORK/marker" 2>/dev/null)
 if [[ -z "$NEW_FILES" ]]; then pass "nothing was written to B's download dir"

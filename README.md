@@ -140,7 +140,7 @@ The same transfer as a text snippet, on the receiving side after it's `COMPLETE`
       "peerDeviceId": "tuua3v",
       "peerAlias": "Unhinged Goose",
       "peerNumber": 4165,
-      "fileName": "untitled",
+      "fileName": null,
       "fileSize": null,
       "state": "COMPLETE",
       "bytesTransferred": 0,
@@ -157,9 +157,7 @@ The same transfer as a text snippet, on the receiving side after it's `COMPLETE`
     }
 
 - `type` is `"FILE"` or `"TEXT"`, on both sides. Use it to pick the offer wording and the Complete screen.
-- `fileSize` and `savedAs` are `null` for text transfers. `fileName` is `null` on the sender's side
-  and `"untitled"` on the receiver's side, because the receiver cleans every incoming name and a
-  missing name becomes `untitled`. Use `type`, not `fileName`, to tell text from files.
+- `fileName`, `fileSize` and `savedAs` are `null` for text transfers, on both sides.
 - `textLength` is the snippet's length in characters, so an incoming text offer can say "142 characters"
   before it's accepted. `null` for file transfers. It's counted the way Java counts `String.length()`,
   so an emoji counts as 2.

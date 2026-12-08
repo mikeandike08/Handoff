@@ -406,8 +406,7 @@ public class TransferService {
         
         String alias = isBlank(req.fromAlias()) ? "Unknown device" : req.fromAlias();
 
-        String safeFileName = safeName(req.fileName());
-
+        String safeFileName = (req.fileName() == null) ? null : safeName(req.fileName());
         Transfer transfer = new Transfer(req.transferId(), req.fromDeviceId(), alias, req.fromNumber(),
             safeFileName, req.fileSize(), false, req.type(), req.textLength());
         if (transfers.putIfAbsent(req.transferId(), transfer) != null) {
