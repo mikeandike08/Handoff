@@ -57,6 +57,25 @@ and transfers aren't encrypted. Pairing and encryption are planned for v2.
 - **v2:** security, meaning device pairing and encrypted transfers
 - **v3:** quality-of-life improvements
 
+## How it was built
+
+I built Handoff to learn backend development, so I wrote the Java/Spring Boot backend myself, using AI as a
+tutor and reviewer rather than to write the code.
+
+The frontend was built by an AI teammate. [`Frontend-Dev-Instructions.md`](Frontend-Dev-Instructions.md) sets
+up "Jordan", an AI frontend developer, to work with me the way a real frontend teammate would:
+
+- **Requests come in as GitHub issues.** Jordan writes what the UI needs from the API, with example responses
+  and acceptance criteria, and I build it.
+- **Jordan only sees the API from the outside.** Jordan works from the README, Swagger and real HTTP responses,
+  and never reads or reviews backend code. If the docs and the behavior disagree, that's a bug for me to fix.
+- **PRs get reviewed by testing behavior.** Jordan runs the PR's code on separate ports, checks it against the
+  issue, and comments on the PR. Decisions get settled in the issue and PR threads.
+- **The UI in `frontend/` was written by Jordan**, using only the documented API.
+
+This kept me in charge of the backend design while giving me the kind of feedback a real API consumer gives.
+The issue and PR history on this repo is that collaboration.
+
 ## API
 
 ### Devices
