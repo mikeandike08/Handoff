@@ -50,6 +50,7 @@ import com.mikeandike.handoff.exceptions.NotFoundException;
 import com.mikeandike.handoff.exceptions.PayloadTooLargeException;
 import com.mikeandike.handoff.exceptions.PeerUnavailableException;
 import com.mikeandike.handoff.model.DeviceStore;
+import com.mikeandike.handoff.model.ErrorSource;
 import com.mikeandike.handoff.model.Transfer;
 import com.mikeandike.handoff.model.TransferState;
 import com.mikeandike.handoff.network.MultiDeviceDiscovery;
@@ -65,6 +66,8 @@ public class TransferService {
     private static final Duration DECISION_TIMEOUT = Duration.ofSeconds(60);
     // A bit longer than DECISION_TIMEOUT, so we hear the receiver's "expired" instead of timing out first
     private static final Duration OFFER_REQUEST_TIMEOUT = DECISION_TIMEOUT.plusSeconds(15);
+    // How long the reciever has to respond that they heard our failure notification.
+    private static final Duration NOTIFY_ANSWER_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     // How long finished transfers stay visible to /status
     private static final Duration FINISHED_RETENTION = Duration.ofMinutes(5);
@@ -82,13 +85,13 @@ public class TransferService {
     private final long maxFileSize;
     private final long maxTextSize;
 
-    // Offers wait for the receiver's answer, so they get a read timeout.
-    // Uploads can legitimately take a long time, so they only get a connect timeout.
-    private final RestClient offerClient;
-    private final RestClient uploadClient;
 
-    // Runs outgoing offers in the background so /start can return right away
-    private final ExecutorService offerExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final RestClient offerClient;  // Offers wait for the receiver's answer, so they get a read timeout.
+    private final RestClient uploadClient; // Uploads can legitimately take a long time, so they only get a connect timeout.
+    private final RestClient notifyClient; // Notify should get a response immedietely, so if no response, give up.
+
+    // Runs outgoing offers and notifications in the background so /start can return right away
+    private final ExecutorService backgroundExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     // Takes TranferId, returns Transfer
     private final Map<String, Transfer> transfers = new ConcurrentHashMap<>();
@@ -113,9 +116,13 @@ public class TransferService {
             .build();
 
         JdkClientHttpRequestFactory offerFactory = new JdkClientHttpRequestFactory(http);
+        JdkClientHttpRequestFactory notifyFactory = new JdkClientHttpRequestFactory(http);
         offerFactory.setReadTimeout(OFFER_REQUEST_TIMEOUT);
+        notifyFactory.setReadTimeout(NOTIFY_ANSWER_TIMEOUT);
+
         this.offerClient = RestClient.builder().requestFactory(offerFactory).build();
         this.uploadClient = RestClient.builder().requestFactory(new JdkClientHttpRequestFactory(http)).build();
+        this.notifyClient = RestClient.builder().requestFactory(notifyFactory).build();
     }
 
     @PreDestroy
@@ -130,7 +137,7 @@ public class TransferService {
             cleanupFile(transfer);
         }
 
-        offerExecutor.shutdownNow();
+        backgroundExecutor.shutdownNow();
     }
 
     // --- Sending side ---
@@ -162,7 +169,7 @@ public class TransferService {
 
         TransferRequest offer = new TransferRequest(transferId, me.id(), me.alias(), me.number(),
             null, null, req.text().length(), "TEXT", null);
-        offerExecutor.submit(() -> sendOffer(transfer, peer, offer, req.text()));
+        backgroundExecutor.submit(() -> sendOffer(transfer, peer, offer, req.text()));
 
         return toView(transfer);
     }
@@ -193,7 +200,7 @@ public class TransferService {
 
         TransferRequest offer = new TransferRequest(transferId, me.id(), me.alias(), me.number(),
             req.fileName(), req.fileSize(), null, "FILE", null);
-        offerExecutor.submit(() -> sendOffer(transfer, peer, offer, null));
+        backgroundExecutor.submit(() -> sendOffer(transfer, peer, offer, null));
 
         return toView(transfer);
     }
@@ -208,7 +215,7 @@ public class TransferService {
                 .body(TransferDecision.class);
 
             if (decision == null || decision.state() == null) {
-                transfer.fail(transfer.getPeerAlias() + " sent an invalid response");
+                transfer.fail(transfer.getPeerAlias() + " sent an invalid response", ErrorSource.LOCAL);
                 return;
             }
             switch (decision.state()) {
@@ -219,23 +226,23 @@ public class TransferService {
                         sendText(transfer.getTransferId(), text);
                     }
                 } 
-                case EXPIRED -> transfer.finishError(TransferState.EXPIRED, transfer.getPeerAlias() + " didn't respond in time");
-                default -> transfer.finishError(TransferState.DECLINED, decision.reason());
+                case EXPIRED -> transfer.finishError(TransferState.EXPIRED, transfer.getPeerAlias() + " didn't respond in time", ErrorSource.LOCAL);
+                default -> transfer.finishError(TransferState.DECLINED, decision.reason(), ErrorSource.PEER);
             }
         } catch (Exception e) {
             log.warn("Offer {} to {} failed", transfer.getTransferId(), transfer.getPeerAlias(), e);
-            transfer.fail(describePeerFailure(transfer, e));
+            transfer.fail(describePeerFailure(transfer, e), ErrorSource.LOCAL);
         } finally {
             // Never leave the transfer stuck in PENDING, even on an Error
             if (transfer.getState() == TransferState.PENDING) {
-                transfer.fail("Unexpected error while sending the offer");
+                transfer.fail("Unexpected error while sending the offer", ErrorSource.LOCAL);
             }
         }
     }
 
     private void sendText(String transferId, String text){
         Transfer transfer = requireTransfer(transferId);
-         if (transfer.getType().equals("FILE")) throw new IllegalStateException("Transfer is a FILE transfer, does not take text.");
+        if (transfer.getType().equals("FILE")) throw new IllegalStateException("Transfer is a FILE transfer, does not take text.");
         if (!transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is incoming, not outgoing");
         if (isBlank(text)) throw new BadRequestException("Text can not be empty.");
 
@@ -260,15 +267,20 @@ public class TransferService {
             transfer.setCompletedAt();
         } catch (RestClientException e) {
             String reason = describePeerFailure(transfer, e);
-            transfer.fail(reason);
+            transfer.fail(reason, ErrorSource.LOCAL);
             throw new PeerUnavailableException(reason, e);
         } catch (Exception e) {
-            transfer.fail("Couldn't read the file on this device");
+            transfer.fail("Couldn't read the file on this device", ErrorSource.LOCAL);
             throw new RuntimeException("Failed to send file for transfer " + transferId, e);
         } finally {
             // Never leave the transfer stuck in TRANSFERRING, even on an Error
             if (transfer.getState() == TransferState.TRANSFERRING) {
-                transfer.fail("Unexpected error while sending the file");
+                transfer.fail("Unexpected error while sending the file", ErrorSource.LOCAL);
+            }
+
+            // Notify the receiver if sending has failed
+            if (transfer.getState() == TransferState.FAILED) {
+                  backgroundExecutor.submit(() -> sendFailureNotification(transfer, peer));
             }
         }
     }
@@ -317,38 +329,56 @@ public class TransferService {
                     transfer.addBytes(bytesRead);
                 }
             }
-
-            /*
-            MultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
-            parts.add("file", file.getResource());
-
-            uploadClient.post()
-                .uri(peerUrl(peer, "/api/peer/transfer/" + transferId + "/upload"))
-                .contentType(MediaType.MULTIPART_FORM_DATA)
-                .body(parts)
-                .retrieve()
-                .toBodilessEntity();
-
-            transfer.addBytes(file.getSize());
-            */
             transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
             transfer.setCompletedAt();
         } catch (RestClientException e) {
             String reason = describePeerFailure(transfer, e);
-            transfer.fail(reason);
+            transfer.fail(reason, ErrorSource.LOCAL);
             throw new PeerUnavailableException(reason, e);
         } catch (Exception e) {
-            transfer.fail("Couldn't read the file on this device");
+            transfer.fail("Couldn't read the file on this device", ErrorSource.LOCAL);
             throw new RuntimeException("Failed to send file for transfer " + transferId, e);
         } finally {
             // Never leave the transfer stuck in TRANSFERRING, even on an Error
             if (transfer.getState() == TransferState.TRANSFERRING) {
-                transfer.fail("Unexpected error while sending the file");
+                transfer.fail("Unexpected error while sending the file", ErrorSource.LOCAL);
+            }
+
+            // Notify the receiver if sending has failed
+            if (transfer.getState() == TransferState.FAILED) {
+                  backgroundExecutor.submit(() -> sendFailureNotification(transfer, peer));
             }
         }
     }
 
+    private void sendFailureNotification(Transfer transfer, PeerInfo peer) {
+        String transferId = transfer.getTransferId(); // Grab the transfer ID
+        try {
+            notifyClient.post()
+            .uri(peerUrl(peer, "/api/peer/transfer/" + transferId + "/transfer-failed"))
+            .contentType(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8))
+            .body(transfer.getError())
+            .retrieve()
+            .toBodilessEntity();
+        } catch (Exception e) {
+            // Best effort: Try to send, if it fails, just ignore
+            log.warn("Was unable to notify peer that transfer failed: " + e);
+        } 
+    }
+
     // --- Receiving side ---
+
+    /** Called when a peer fails to send us a transfer. */
+    public void handleFailedTransfer(String transferId, String reason) {
+        Transfer transfer = requireTransfer(transferId);
+        if (transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is outgoing, not incoming");
+
+        // Fail the transfer on our side.
+        transfer.fail(reason, ErrorSource.PEER);
+
+        // Cleanup the file
+        cleanupFile(transfer);
+    }
 
     /** Called when a peer offers us a transfer. Waits for the local user's answer. */
     public TransferDecision awaitDecision(TransferRequest req) {
@@ -393,22 +423,22 @@ public class TransferService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             transfer.getDecision().complete(null);
-            transfer.fail("Interrupted while waiting for an answer");
+            transfer.fail("Interrupted while waiting for an answer", ErrorSource.LOCAL);
             return new TransferDecision(TransferState.DECLINED, "Receiver shut down");
         } catch (ExecutionException e) {
-            transfer.fail("Unexpected error while waiting for an answer");
+            transfer.fail("Unexpected error while waiting for an answer", ErrorSource.LOCAL);
             return new TransferDecision(TransferState.DECLINED, "Receiver error");
         }
 
         if (answer == null) {
-            transfer.finishError(TransferState.EXPIRED, "No response within " + DECISION_TIMEOUT.toSeconds() + " seconds");
+            transfer.finishError(TransferState.EXPIRED, "No response within " + DECISION_TIMEOUT.toSeconds() + " seconds", ErrorSource.LOCAL);
             return new TransferDecision(TransferState.EXPIRED, null);
         }
         if (answer) {
             transfer.transition(TransferState.PENDING, TransferState.ACCEPTED);
             return new TransferDecision(TransferState.ACCEPTED, null);
         }
-        transfer.finishError(TransferState.DECLINED, null);
+        transfer.finishError(TransferState.DECLINED, null, ErrorSource.LOCAL);
         return new TransferDecision(TransferState.DECLINED, null);
     }
 
@@ -480,12 +510,12 @@ public class TransferService {
         } catch (BadRequestException e) {
             throw e;
         } catch (Exception e) {
-            transfer.fail("Couldn't save the file on this device");
+            transfer.fail("Couldn't save the file on this device", ErrorSource.LOCAL);
             cleanupFile(transfer);
             throw new RuntimeException("Failed to write incoming file for transfer " + transferId, e);
         } finally {
             if (transfer.getState() != TransferState.TRANSFERRING && transfer.getState() != TransferState.ACCEPTED) {
-                transfer.fail("Unexpected error while saving the file");
+                transfer.fail("Unexpected error while saving the file", ErrorSource.LOCAL);
             }
         }
     }
@@ -531,12 +561,12 @@ public class TransferService {
         // An accepted transfer whose file never arrives would otherwise wait forever
         transfers.values().forEach(t -> {
             if (t.getState() == TransferState.ACCEPTED && t.getUpdatedAt().isBefore(now.minus(ACCEPTED_TIMEOUT))) {
-                t.fail(t.isOutgoing() ? "The file was never sent" : t.getPeerAlias() + " never sent the file");
+                t.fail(t.isOutgoing() ? "The file was never sent" : t.getPeerAlias() + " never sent the file", ErrorSource.LOCAL);
             }
             if (t.getState() == TransferState.TRANSFERRING) {
                 // If the timestamp is past 60 seconds with no bytes transferred, its stuck
                 if (now.isAfter(t.getUpdatedAt().plus(TRANSFER_PROGRESS_TIMEOUT))) {
-                    t.fail("The sender stopped sending bytes");
+                    t.fail("The sender stopped sending bytes", ErrorSource.LOCAL);
                     cleanupFile(t);
                 }   
             }
@@ -583,7 +613,7 @@ public class TransferService {
     private TransferView toView(Transfer t) {
         return new TransferView(t.getTransferId(), t.getPeerDeviceId(), t.getPeerAlias(), t.getPeerNumber(),
             t.getFileName(), t.getFileSize(), t.getState().name(), t.getBytesTransferred(),
-            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs(), t.getType(), t.getTextLength(), t.getText());
+            t.isOutgoing(), t.getError(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(), t.getSavedAs(), t.getType(), t.getTextLength(), t.getText(), t.getErrorSource());
     }
 
     /** Turns an exception from calling a peer into a message the UI can show. */

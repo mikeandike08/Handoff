@@ -28,3 +28,10 @@ export function describeOffer(t) {
   }
   return `${t.fileName} · ${formatBytes(t.fileSize)}`;
 }
+
+// The text to show for a transfer's `error`. When errorSource is PEER the other device wrote it,
+// so words like "this device" mean that machine: say who reported it.
+export function errorText(t, fallback = 'Something went wrong.') {
+  if (!t?.error) return fallback;
+  return t.errorSource === 'PEER' ? `${t.peerAlias} reported: ${t.error}` : t.error;
+}

@@ -13,7 +13,8 @@ Open Handoff on both machines, pick a nearby device, and the other person gets a
 - **Text snippets** (links, commands, codes) that arrive exactly as sent, with a Copy button.
 - **Nothing arrives without consent.** The receiver accepts or declines every transfer, and unanswered offers
   expire after 60 seconds.
-- **Handles failures.** If either computer drops off mid-transfer, the other side shows a clear error and the
+- **Handles failures.** If the sender runs into a problem mid-transfer, the receiver hears about it within
+  seconds. If either computer drops off, the other side shows a clear error once it notices. Either way the
   half-written file is cleaned up. Existing files are never overwritten (`report (1).zip`).
 
 ## Tech stack
@@ -101,6 +102,7 @@ Called by another device's backend (not for the browser):
 | POST   | `/api/peer/transfer/request`              | Receive an offer and wait for the local user's decision |
 | POST   | `/api/peer/transfer/{transferId}/upload`  | Receive one chunk of the file (see below)            |
 | POST   | `/api/peer/transfer/{transferId}/upload-text` | Receive the text of an accepted text transfer, as a `text/plain; charset=UTF-8` body |
+| POST   | `/api/peer/transfer/{transferId}/transfer-failed` | The sender failed while sending. The body is the failure reason as `text/plain; charset=UTF-8`. The receiver marks its side `FAILED` with that reason and deletes any partial file. Does nothing if the transfer already finished; `409` for one of the receiver's own outgoing transfers |
 
 The sender uploads the file in 1 MB chunks, one request per chunk. Each request has an
 `application/octet-stream` body and two headers:
@@ -127,7 +129,8 @@ Transfer endpoints return a `TransferView`:
       "savedAs": "photo (1).jpg",
       "type": "FILE",
       "textLength": null,
-      "text": null
+      "text": null,
+      "errorSource": null
     }
 
 The same transfer as a text snippet, on the receiving side after it's `COMPLETE`:
@@ -149,7 +152,8 @@ The same transfer as a text snippet, on the receiving side after it's `COMPLETE`
       "savedAs": null,
       "type": "TEXT",
       "textLength": 26,
-      "text": "ssh mike@10.0.0.12 -p 2222"
+      "text": "ssh mike@10.0.0.12 -p 2222",
+      "errorSource": null
     }
 
 - `type` is `"FILE"` or `"TEXT"`, on both sides. Use it to pick the offer wording and the Complete screen.
@@ -164,6 +168,19 @@ The same transfer as a text snippet, on the receiving side after it's `COMPLETE`
 - `bytesTransferred` counts up while the transfer is `TRANSFERRING`, so `bytesTransferred / fileSize`
   can drive a progress bar. It stays `0` for text transfers.
 - `error` explains a `FAILED`, `EXPIRED` or automatically `DECLINED` transfer, and is `null` otherwise.
+- `errorSource` says which device wrote the `error` text:
+  - `"LOCAL"`: this device wrote it. Words like "this device" mean this machine.
+  - `"PEER"`: the text came from the other device. That happens when the sender reports a failure
+    to the receiver (see [Transfer states](#transfer-states)), or when the receiver
+    declines an offer automatically, for example a file over its size limit.
+  - `null` whenever `error` is `null`.
+
+  It's about who wrote the message, not whose fault it was. For example, "Soggy Waffle went offline"
+  is `LOCAL`: it's about the other device, but this device wrote it. Use `"PEER"` to word the message
+  as coming from the other device, such as "Soggy Waffle reported: …". A receiver whose sender failed
+  might see:
+
+      { "state": "FAILED", "error": "Couldn't read the file on this device", "errorSource": "PEER", … }
 - `updatedAt` is the last time the state changed or bytes arrived.
 - `completedAt` is when the transfer finished, successfully or not. `null` until then.
 - `savedAs` is the file name the receiver actually saved, which differs from `fileName` when a file
@@ -183,7 +200,7 @@ All errors use the same shape:
 | 405    | Wrong HTTP method for the endpoint                                                        |
 | 409    | Transfer isn't in the right state (e.g. `/send` before it was accepted, or `/respond` after the offer expired or was answered) |
 | 413    | `fileSize` is over the 10 GB limit (checked at `/start`), or `text` is over the 1 MB limit (checked at `/start-text`). Both are checked before the receiver sees the offer |
-| 415    | Wrong or missing `Content-Type` (JSON endpoints need `application/json`, `/send` needs `multipart/form-data`, `/upload-text` needs `text/plain`) |
+| 415    | Wrong or missing `Content-Type` (JSON endpoints need `application/json`, `/send` needs `multipart/form-data`, `/upload-text` and `/transfer-failed` need `text/plain`) |
 | 502    | The peer couldn't be reached or rejected the upload. The transfer is marked `FAILED`     |
 | 500    | Unexpected error on this device                                                           |
 
@@ -247,11 +264,23 @@ can pick up where it left off.
 | `COMPLETE`     | File was saved on the receiver, or the text was delivered |
 | `DECLINED`     | Receiver said no, or the offer was rejected automatically (`error` says why) |
 | `EXPIRED`      | Receiver didn't answer within 60 seconds        |
-| `FAILED`       | Something went wrong, such as the peer going offline (`error` says what) |
+| `FAILED`       | Something went wrong, such as the peer going offline (`error` says what, `errorSource` says which device wrote it) |
 
 Transfers are kept in memory only and are cleared on restart. Finished transfers
 (`COMPLETE`, `DECLINED`, `EXPIRED`, `FAILED`) are removed 5 minutes after they finish.
-Stuck transfers are checked every 30 seconds:
+
+If the sender fails while sending a file or text (for example, it can't reach the receiver for a
+chunk, or something goes wrong on its side), it tells the receiver right away. The receiver's transfer
+becomes `FAILED` within a few seconds, with the same `error` the sender shows and
+`errorSource: "PEER"`, and any partial file is deleted. This is best effort: if the receiver can't be
+reached either, nothing more happens and the timeouts below take over.
+
+The notice is only sent once sending has started. It isn't sent when `/send` is rejected before
+sending begins (for example, a file whose size doesn't match the offer), because the transfer stays
+`ACCEPTED` on both sides and the sender can call `/send` again.
+
+Stuck transfers are checked every 30 seconds. These timeouts cover the cases where the sender can't
+send that notice, such as its app being closed or crashing:
 - An `ACCEPTED` transfer whose file is never sent is marked `FAILED` after 10 minutes.
 - A `TRANSFERRING` transfer that receives no bytes for 1 minute (for example, the sender's app was
   closed) is marked `FAILED` with "The sender stopped sending bytes", and the partial file is deleted.
@@ -337,6 +366,21 @@ per backend when testing two instances on one machine.
 In development, the Vite dev server forwards `/api` calls to the backend, so the browser doesn't need CORS.
 For calling the API directly from a browser, CORS is open to `http://localhost:5173` by default. Change
 `app.cors.allowed-origin` in `handoff/src/main/resources/application.properties` to use a different origin.
+
+## Testing
+
+The scripts in `scripts/` test behavior end to end against two running instances (see
+[Running two instances on one machine](#running-two-instances-on-one-machine)). Each one's header
+explains how to start the instances, its options and what it checks.
+
+| Script                           | What it checks                                                        |
+|----------------------------------|-----------------------------------------------------------------------|
+| `test-transfer-progress.sh`      | Live progress on both sides of a large file transfer, or the sender failing cleanly when the receiver is killed (`--kill-receiver-after`) |
+| `test-transfer-sender-killed.sh` | The receiver failing and cleaning up the partial file when the sender is killed mid-transfer |
+| `test-text-transfer.sh`          | Text snippets: one call to send, exact delivery, decline, and the `400`/`413` limits |
+| `test-transfer-failed-notify.sh` | The receiver's side of the sender-failure notice: `FAILED` with `errorSource: "PEER"` before any bytes and mid-transfer (partial file deleted), no change once `COMPLETE`, `409` for its own outgoing transfers, `404` for unknown ids. It calls `/transfer-failed` itself, so the sender's side isn't covered |
+
+Each script exits with `0` when every check passes.
 
 ## Known limitations
 

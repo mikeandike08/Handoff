@@ -58,4 +58,16 @@ public class PeerTransferController {
         transferService.receiveText(transferId, text);
         return ResponseEntity.ok().build();
     }
+
+    @Operation (
+        summary = "Sender failed to send a transfer"
+    )
+    @PostMapping(value = "/{transferId}/transfer-failed", consumes=MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<Void> transferFailed(
+        @PathVariable String transferId,
+        @RequestBody String reason
+    ) {
+        transferService.handleFailedTransfer(transferId, reason);
+        return ResponseEntity.ok().build();
+    }
 }

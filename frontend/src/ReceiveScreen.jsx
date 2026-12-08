@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, FINISHED } from './api.js';
 import { usePolling } from './usePolling.js';
-import { deviceName, describeOffer, formatBytes, peerName, percent } from './format.js';
+import { deviceName, describeOffer, errorText, formatBytes, peerName, percent } from './format.js';
 import ProgressBar from './ProgressBar.jsx';
 
 // What the Receive screen is showing:
@@ -134,10 +134,10 @@ export default function ReceiveScreen({ identity, onAttention }) {
           <h2>Offer no longer available</h2>
           {route}
           <p className="muted">
-            {transfer?.error ||
-              (transfer?.state === 'EXPIRED'
-                ? 'It expired before you answered.'
-                : 'The sender withdrew it or went offline.')}
+            {errorText(
+              transfer,
+              transfer?.state === 'EXPIRED' ? 'It expired before you answered.' : 'The sender withdrew it or went offline.',
+            )}
           </p>
           <div className="actions">
             <button className="primary" onClick={close}>
@@ -172,7 +172,7 @@ export default function ReceiveScreen({ identity, onAttention }) {
           <h2 className="error-text">Transfer failed</h2>
           {route}
           <p className="what">{describeOffer(transfer)}</p>
-          <p>{transfer.error || 'Something went wrong.'}</p>
+          <p>{errorText(transfer)}</p>
           <div className="actions">
             <button className="primary" onClick={close}>
               Close
