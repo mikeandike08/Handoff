@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, MAX_FILE_BYTES, MAX_TEXT_BYTES, sleep } from './api.js';
 import { usePolling } from './usePolling.js';
-import { deviceName, formatBytes, percent } from './format.js';
+import { deviceName, errorText, formatBytes, percent } from './format.js';
 import ProgressBar from './ProgressBar.jsx';
 
 const textBytes = (s) => new TextEncoder().encode(s).length;
@@ -150,7 +150,7 @@ export default function SendScreen() {
         EXPIRED: `${device.alias} didn't answer in time`,
         FAILED: 'The transfer failed',
       }[s.state];
-      fail(s.error || fallback);
+      fail(errorText(s, fallback));
       return;
     }
   };
