@@ -101,6 +101,7 @@ Called by another device's backend (not for the browser):
 | POST   | `/api/peer/transfer/request`              | Receive an offer and wait for the local user's decision |
 | POST   | `/api/peer/transfer/{transferId}/upload`  | Receive one chunk of the file (see below)            |
 | POST   | `/api/peer/transfer/{transferId}/upload-text` | Receive the text of an accepted text transfer, as a `text/plain; charset=UTF-8` body |
+| POST   | `/api/peer/transfer/{transferId}/transfer-failed` | The sender failed while sending. The body is the failure reason as `text/plain; charset=UTF-8`. The receiver marks its side `FAILED` with that reason and deletes any partial file. Does nothing if the transfer already finished; `409` for one of the receiver's own outgoing transfers |
 
 The sender uploads the file in 1 MB chunks, one request per chunk. Each request has an
 `application/octet-stream` body and two headers:
@@ -183,7 +184,7 @@ All errors use the same shape:
 | 405    | Wrong HTTP method for the endpoint                                                        |
 | 409    | Transfer isn't in the right state (e.g. `/send` before it was accepted, or `/respond` after the offer expired or was answered) |
 | 413    | `fileSize` is over the 10 GB limit (checked at `/start`), or `text` is over the 1 MB limit (checked at `/start-text`). Both are checked before the receiver sees the offer |
-| 415    | Wrong or missing `Content-Type` (JSON endpoints need `application/json`, `/send` needs `multipart/form-data`, `/upload-text` needs `text/plain`) |
+| 415    | Wrong or missing `Content-Type` (JSON endpoints need `application/json`, `/send` needs `multipart/form-data`, `/upload-text` and `/transfer-failed` need `text/plain`) |
 | 502    | The peer couldn't be reached or rejected the upload. The transfer is marked `FAILED`     |
 | 500    | Unexpected error on this device                                                           |
 
@@ -251,7 +252,19 @@ can pick up where it left off.
 
 Transfers are kept in memory only and are cleared on restart. Finished transfers
 (`COMPLETE`, `DECLINED`, `EXPIRED`, `FAILED`) are removed 5 minutes after they finish.
-Stuck transfers are checked every 30 seconds:
+
+If the sender fails while sending a file or text (for example, it can't reach the receiver for a
+chunk, or something goes wrong on its side), it tells the receiver right away. The receiver's transfer
+becomes `FAILED` within a few seconds, with the same `error` the sender shows, and any partial file is
+deleted. This is best effort: if the receiver can't be reached either, nothing more happens and the
+timeouts below take over.
+
+The notice is only sent once sending has started. It isn't sent when `/send` is rejected before
+sending begins (for example, a file whose size doesn't match the offer), because the transfer stays
+`ACCEPTED` on both sides and the sender can call `/send` again.
+
+Stuck transfers are checked every 30 seconds. These timeouts cover the cases where the sender can't
+send that notice, such as its app being closed or crashing:
 - An `ACCEPTED` transfer whose file is never sent is marked `FAILED` after 10 minutes.
 - A `TRANSFERRING` transfer that receives no bytes for 1 minute (for example, the sender's app was
   closed) is marked `FAILED` with "The sender stopped sending bytes", and the partial file is deleted.

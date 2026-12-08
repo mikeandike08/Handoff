@@ -20,5 +20,6 @@ public record TransferView(
     @Schema(description="The name the file was saved as", example="text (1).txt", nullable=true) String savedAs,
     @Schema(description="The type of transfer", allowableValues={"TEXT", "FILE"}) String type,
     @Schema(description="The text snippet length", nullable=true) Integer textLength,
-    @Schema(description="The text Snippet", nullable=true) String text
+    @Schema(description="The text Snippet", nullable=true) String text,
+    @Schema(description="If the error came locally or from the other device", allowableValues={"LOCAL", "PEER"}, nullable=true) String errorSource
 ){}

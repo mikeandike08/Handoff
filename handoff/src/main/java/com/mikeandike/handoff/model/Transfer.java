@@ -31,6 +31,7 @@ public class Transfer {
 
     private TransferState state = TransferState.PENDING;
     private String error;
+    private ErrorSource errorSource;
     private Instant updatedAt;
     private volatile long bytesTransferred;
 
@@ -59,10 +60,11 @@ public class Transfer {
     }
 
     /** Ends the transfer with an optional reason. Does nothing if it already finished. */
-    public synchronized void finishError(TransferState finalState, String reason) {
+    public synchronized void finishError(TransferState finalState, String reason, ErrorSource source) {
         if (state.isFinished()) return;
         state = finalState;
         error = reason;
+        errorSource = (reason == null) ? null : source;
         updatedAt = Instant.now();
         completedAt = Instant.now().toString();
     }
@@ -71,8 +73,8 @@ public class Transfer {
         completedAt = Instant.now().toString();
     }
 
-    public void fail(String reason) {
-        finishError(TransferState.FAILED, reason);
+    public void fail(String reason, ErrorSource source) {
+        finishError(TransferState.FAILED, reason, source);
     }
     
     public void setSavedAs(String savedName) {
@@ -93,6 +95,7 @@ public class Transfer {
 
     public synchronized TransferState getState() { return state; }
     public synchronized String getError() { return error; }
+    public synchronized String getErrorSource() {return errorSource == null ? null : errorSource.name();}
     public synchronized Instant getUpdatedAt() { return updatedAt; }
 
     public String getTransferId() { return transferId; }
