@@ -105,10 +105,10 @@ Called by another device's backend (not for the browser):
 | POST   | `/api/peer/transfer/{transferId}/transfer-failed` | The sender failed while sending. The body is the failure reason as `text/plain; charset=UTF-8`. The receiver marks its side `FAILED` with that reason and deletes any partial file. Does nothing if the transfer already finished; `409` for one of the receiver's own outgoing transfers |
 
 The sender uploads the file in 1 MB chunks, one request per chunk. Each request has an
-`application/octet-stream` body and two headers:
-- `Content-Range: bytes {start}-{end}/{total}`: where the chunk goes in the file. `start` and `end`
-  are byte positions and both are included, so a chunk holds `end - start + 1` bytes.
-- `X-File-Name`: the original file name.
+`application/octet-stream` body and a `Content-Range: bytes {start}-{end}/{total}` header that says
+where the chunk goes in the file. `start` and `end` are byte positions and both are included, so a
+chunk holds `end - start + 1` bytes. Chunks don't carry the file name. The receiver already has it
+from the offer.
 
 Transfer endpoints return a `TransferView`:
 
@@ -157,7 +157,7 @@ The same transfer as a text snippet, on the receiving side after it's `COMPLETE`
     }
 
 - `type` is `"FILE"` or `"TEXT"`, on both sides. Use it to pick the offer wording and the Complete screen.
-- `fileName`, `fileSize` and `savedAs` are `null` for text transfers.
+- `fileName`, `fileSize` and `savedAs` are `null` for text transfers, on both sides.
 - `textLength` is the snippet's length in characters, so an incoming text offer can say "142 characters"
   before it's accepted. `null` for file transfers. It's counted the way Java counts `String.length()`,
   so an emoji counts as 2.
@@ -291,8 +291,12 @@ these timeouts to be marked `FAILED`.
 ### Received files
 
 Files are saved to `~/Downloads/Handoff` by default (see `HANDOFF_DOWNLOAD_DIR` below).
-The sender's file name is cleaned before saving:
+The file name comes from the offer. The offer is UTF-8 JSON, so any character makes it through
+intact: macOS screenshot names (which have a narrow no-break space before AM/PM), emoji, and
+non-Latin scripts. The receiver cleans the name once, when the offer arrives, so the name in its
+incoming offer and `fileName` is the same name it saves under:
 - Directory parts are removed, so `../../notes.txt` becomes `notes.txt`.
+- Control characters are removed.
 - Names like `.`, `..` or a blank name become `untitled`.
 
 Existing files are never overwritten. If `report.zip` already exists, the new file is saved as
@@ -378,6 +382,7 @@ explains how to start the instances, its options and what it checks.
 | `test-transfer-progress.sh`      | Live progress on both sides of a large file transfer, or the sender failing cleanly when the receiver is killed (`--kill-receiver-after`) |
 | `test-transfer-sender-killed.sh` | The receiver failing and cleaning up the partial file when the sender is killed mid-transfer |
 | `test-text-transfer.sh`          | Text snippets: one call to send, exact delivery, decline, and the `400`/`413` limits |
+| `test-file-names.sh`             | File names arrive intact and are saved under exactly that name: a macOS screenshot name (U+202F before AM), emoji, Japanese and accented names, plus `../` and `..\` traversal names stripped to a bare name inside the download dir |
 | `test-transfer-failed-notify.sh` | The receiver's side of the sender-failure notice: `FAILED` with `errorSource: "PEER"` before any bytes and mid-transfer (partial file deleted), no change once `COMPLETE`, `409` for its own outgoing transfers, `404` for unknown ids. It calls `/transfer-failed` itself, so the sender's side isn't covered |
 
 Each script exits with `0` when every check passes.

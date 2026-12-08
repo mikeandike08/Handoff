@@ -163,7 +163,7 @@ head -c 1048576 /dev/urandom > "$WORK/chunk.bin"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/api/peer/transfer/$TID2/upload" \
   -H 'Content-Type: application/octet-stream' \
   -H 'Content-Range: bytes 0-1048575/3145728' \
-  -H "X-File-Name: $NAME2" --data-binary @"$WORK/chunk.bin")
+  --data-binary @"$WORK/chunk.bin")
 check "first chunk accepted by B" "$code" 200
 check "B is TRANSFERRING" "$(status "$B" "$TID2" | json state)" TRANSFERRING
 [[ -n "$(files_named "${NAME2%.bin}")" ]] && pass "partial file exists in B's download dir" \

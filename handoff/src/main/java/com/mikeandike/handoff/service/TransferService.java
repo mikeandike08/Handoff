@@ -320,7 +320,6 @@ public class TransferService {
                         .uri(peerUrl(peer, "/api/peer/transfer/" + transferId + "/upload"))
                         .contentType(MediaType.APPLICATION_OCTET_STREAM)
                         .header(HttpHeaders.CONTENT_RANGE, contentRange)
-                        .header("X-File-Name", safeName(file.getOriginalFilename()))
                         .body(chunk)
                         .retrieve()
                         .toBodilessEntity();
@@ -407,8 +406,9 @@ public class TransferService {
         
         String alias = isBlank(req.fromAlias()) ? "Unknown device" : req.fromAlias();
 
+        String safeFileName = (req.fileName() == null) ? null : safeName(req.fileName());
         Transfer transfer = new Transfer(req.transferId(), req.fromDeviceId(), alias, req.fromNumber(),
-            req.fileName(), req.fileSize(), false, req.type(), req.textLength());
+            safeFileName, req.fileSize(), false, req.type(), req.textLength());
         if (transfers.putIfAbsent(req.transferId(), transfer) != null) {
             throw new IllegalStateException("Transfer " + req.transferId() + " already exists");
         }
@@ -470,7 +470,7 @@ public class TransferService {
         transfer.transition(TransferState.TRANSFERRING, TransferState.COMPLETE);
     }
 
-    public void receiveFile(String transferId, String contentRange, String fileName, byte[] chunkData) {
+    public void receiveFile(String transferId, String contentRange, byte[] chunkData) {
         Transfer transfer = requireTransfer(transferId);
         if (transfer.isOutgoing()) throw new IllegalStateException("Transfer " + transferId + " is outgoing, not incoming");
         if (transfer.getState() != TransferState.ACCEPTED && transfer.getState() != TransferState.TRANSFERRING) {
@@ -493,9 +493,7 @@ public class TransferService {
             long rangeEnd = Long.parseLong(matcher.group(2));
             long totalSize = Long.parseLong(matcher.group(3));
 
-            String safeFileName = safeName(fileName);
-
-            String savedAs = saveToDownloads(chunkData, safeFileName, rangeStart, transferId);
+            String savedAs = saveToDownloads(chunkData, transfer.getFileName(), rangeStart, transferId);
 
             transfer.addBytes((rangeEnd + 1) - rangeStart);
             // Check if it was the final byte range
